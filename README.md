@@ -1,6 +1,6 @@
 # Evil Dead A Fistful of Boomstick: Groovy Edition
 
-**Experimental Apple Silicon port.** The [macOS build](BUILDING.md#native-macos-build) accepts the U.S. and German Xbox revisions listed in the build guide. The German disc has produced a native arm64 app. Gameplay remains unverified. The Windows instructions below describe the upstream release.
+**Experimental Apple Silicon port.** The [macOS build](BUILDING.md#native-macos-build) accepts the U.S. and German Xbox revisions listed in the build guide. The German revision builds an arm64 app, but it exits during the DVD check before reaching the menu. The Windows instructions below describe the upstream release.
 
 I started this project because I wanted to play A Fistful of Boomstick on PC and have it feel as good as it possibly could.
 

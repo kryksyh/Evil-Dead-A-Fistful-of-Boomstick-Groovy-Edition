@@ -6,7 +6,7 @@ Groovy Edition is an unofficial, AI-assisted Windows x64 recompilation of the or
 
 This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. SDL presents the 640×480 framebuffer in a resizable window at twice that size by default. The app loads the original disc assets from the checkout. Keep the app in its build directory.
 
-**Build status.** The German Xbox executable translated and linked into a native arm64 app using LLVM. The translator emitted two fallback call stubs and 12 unimplemented instruction sites. Gameplay remains unverified. The U.S. translation and Linux build have not been verified on this branch.
+**Build status.** The German Xbox executable translates and links into a native arm64 app with LLVM. The app opens its Metal window, then exits during the DVD check before the menu. The translator also reports two fallback call stubs and 12 unimplemented instruction sites. The U.S. translation and Linux build have not been verified on this branch.
 
 ### Prepare a Mac
 
@@ -35,6 +35,8 @@ open build-native/Boomstick.app
 ```
 
 Setup verifies every required file while staging a private copy under `game/`. The German disc shares 888 files with the U.S. disc and omits the two making-of videos. Setup generates the translated sources in `src/recomp/gen/` and builds the app. Both directories are ignored by Git. Rerun setup without a disc argument to reuse the installed files. After source-only changes, rebuild with `cmake --build build-native --parallel 4`. For console logs, launch `build-native/Boomstick.app/Contents/MacOS/Boomstick` from Terminal. The executable accepts an optional path to a prepared checkout of the same Xbox revision.
+
+**Known German startup failure.** The Xbox executable requests a physical disc descriptor via `READ DVD STRUCTURE`. The extracted game directory contains only files. The runtime reports `STATUS_NOT_SUPPORTED` for this request and records it in `xbox_kernel.log` in the checkout root. The German ISO used for this build passed file verification but did not supply the requested descriptor. Reimporting those same files will not resolve the startup failure.
 
 For the German build, [the revision adapter](tools/release/germany.py) adjusts function metadata, patch locations and references in the handwritten edits. It leaves the disc executable unchanged. [The host bindings](src/title_revision.h) relocate static addresses in the C and C++ hooks. The build checks both original and patched translations against revision-specific hashes. Use `--record` only with the U.S. sources.
 

@@ -5165,19 +5165,8 @@ static void bridge_NtDeviceIoControlFile(void)
     uint32_t out_va  = STACK_ARG(8);
     uint32_t out_len = STACK_ARG(9);
 
-    /* IOCTLs aimed at the DVD device (see bridge_is_cdrom_device).
-     *
-     * These are the media check: the title asks the drive to confirm a disc is
-     * present and that it is the one it expects. There is no drive here and no
-     * disc to describe, so the honest answer is the one that lets the title
-     * proceed -- the alternative is STATUS_NOT_SUPPORTED, which it reads as a
-     * failed check and answers with HalReturnToFirmware.
-     *
-     * Reported rather than silent: which codes a title sends is the useful
-     * fact when the check still fails, and guessing at them from documentation
-     * is how this layer accumulates handlers for IOCTLs nothing ever sends. The
-     * output buffer is zeroed, so a title that reads a result field back sees a
-     * defined value instead of whatever was on its heap. */
+    /* The DVD device represents an extracted directory (see
+     * bridge_is_cdrom_device). It has no optical drive or physical media. */
     if (handle == BRIDGE_CDROM_HANDLE) {
         uint32_t in_va  = STACK_ARG(6);
         uint32_t in_len = STACK_ARG(7);
@@ -5234,15 +5223,29 @@ static void bridge_NtDeviceIoControlFile(void)
             return;
         }
 
-        /* Any other command sent as IOCTL_SCSI_PASS_THROUGH_DIRECT (READ DVD
-         * STRUCTURE, INQUIRY, ...) is answered the same way: the drive reports
-         * GOOD and the DataBuffer holds defined bytes, not what the title's
-         * heap happened to contain. There is no disc to describe, so the
-         * contents are zero. */
+        /* IOCTL_SCSI_PASS_THROUGH_DIRECT. READ DVD STRUCTURE requests
+         * a descriptor from the disc lead-in. The extracted filesystem
+         * cannot supply one. Leave the caller's data untouched and report
+         * an unsupported operation with no bytes transferred. */
         if (ioctl == 0x4D014u && in_va && in_len >= 44) {
             uint32_t data_va  = BRIDGE_MEM32(in_va + 20);
             uint32_t data_len = BRIDGE_MEM32(in_va + 12);
             uint32_t i;
+
+            if (BRIDGE_MEM8(in_va + 28) == 0xAD) {
+                char message[224];
+                snprintf(message, sizeof(message),
+                         "READ DVD STRUCTURE format=0x%02X layer=%u requested=%u buffer=%u: "
+                         "the extracted game directory has no physical disc descriptor "
+                         "(STATUS_NOT_SUPPORTED)",
+                         (unsigned)BRIDGE_MEM8(in_va + 35), (unsigned)BRIDGE_MEM8(in_va + 34),
+                         BRIDGE_MEM8(in_va + 36) * 256u + BRIDGE_MEM8(in_va + 37), data_len);
+                fprintf(stderr, "  [FILE] %s\n", message);
+                xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE, "%s", message);
+                bridge_write_iostatus(ios_va, STATUS_NOT_SUPPORTED, 0);
+                g_eax = (uint32_t)STATUS_NOT_SUPPORTED;
+                return;
+            }
 
             fprintf(stderr, "  [FILE] DVD SCSI command 0x%02X, %u bytes "
                             "-> zeroed\n", BRIDGE_MEM8(in_va + 28), data_len);
