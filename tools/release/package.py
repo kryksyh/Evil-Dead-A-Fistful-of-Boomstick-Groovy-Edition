@@ -24,6 +24,7 @@ tools/release/requirements.txt
 PATTERNS = """
 launcher/*.py launcher/*.cs launcher/*.txt launcher/*.manifest launcher/*.sha256 launcher/art/*.png
 src/*.c src/*.cpp src/*.inc src/*.h src/*.py
+src/host/*.h src/host/windows/*.h src/host/windows/*.c src/host/windows/*.cpp src/host/sdl/*.c src/host/sdl/*.cpp
 tests/*.cpp tests/launcher_options.cs tests/launcher_disc.py tests/launcher_recomp.py tests/launcher_updates.py tests/CMakeLists.txt tools/*.py tools/release/*.py tools/release/*.cmd tools/wardrobe_art/*.webp
 media/costumes/*.dds assets/lake/opening-*.asf assets/lake/revival.asf
 recomp/*.edits recomp/translated.json recomp/labels.json recomp/functions.json

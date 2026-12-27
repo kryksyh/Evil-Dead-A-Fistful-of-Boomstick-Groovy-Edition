@@ -1,9 +1,10 @@
+#include "host/strings.h"
 #include "achievements.h"
 #include "story_progress.h"
 #include "boss_rush.h"
 #include "survival.h"
 #include "rc_runtime.h"
-#include <windows.h>
+#include "host/profile.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -113,7 +114,7 @@ struct Tracker {
     std::bitset<count> earned, pendingWrite;
     bool kingUnlocked=false, kingPending=false, kingExhibitSeen=false;
     achievements::CostumeProgress wardrobe = wardrobeFrom({});
-    std::wstring file;
+    host::Path file;
     std::deque<int> notices;
     uint64_t nextNotice=0, nextRetry=0;
     bool ready=false;
@@ -130,17 +131,17 @@ int campaign(const char *path) {
     if (len==128) return 0;
     const char *name=path;
     for (size_t i=0;i<len;++i) if (path[i]=='/' || path[i]=='\\') name=path+i+1;
-    for (int i=0;i<9;++i) if (_stricmp(mapFiles[i],name)==0) return i+1;
+    for (int i=0;i<9;++i) if (host_strcasecmp(mapFiles[i],name)==0) return i+1;
     return 0;
 }
 void persistCrown() {
     tracker.kingPending=tracker.file.empty() ||
-        !WritePrivateProfileStringW(L"Rewards",L"HailToTheKing",L"1",tracker.file.c_str()) ||
+        !host::write_setting(tracker.file,L"Rewards",L"HailToTheKing",L"1") ||
         (tracker.kingExhibitSeen &&
-         !WritePrivateProfileStringW(L"Rewards",L"HailToTheKingExhibit",L"1",tracker.file.c_str()));
+         !host::write_setting(tracker.file,L"Rewards",L"HailToTheKingExhibit",L"1"));
 }
 void persist(unsigned index) {
-    if (!tracker.file.empty() && WritePrivateProfileStringW(L"Unlocked",std::to_wstring(index+1).c_str(),L"1",tracker.file.c_str()))
+    if (!tracker.file.empty() && host::write_setting(tracker.file,L"Unlocked",std::to_wstring(index+1).c_str(),L"1"))
         tracker.pendingWrite.reset(index);
 }
 uint32_t RC_CCONV readSignal(uint32_t address,uint32_t,void *) {
@@ -172,15 +173,15 @@ void evaluate() {
 extern "C" void achievements_init(const wchar_t *directory) {
     std::lock_guard<std::mutex> lock(guard);
     if (tracker.ready) return;
-    if (directory && *directory) tracker.file=std::wstring(directory)+L"\\EvilDead-Achievements.ini";
+    if (directory && *directory) tracker.file=host::profile_path(directory) / "EvilDead-Achievements.ini";
     tracker.kingUnlocked=!tracker.file.empty() &&
-        GetPrivateProfileIntW(L"Rewards",L"HailToTheKing",0,tracker.file.c_str())==1;
+        host::setting(tracker.file,L"Rewards",L"HailToTheKing")==L"1";
     tracker.kingExhibitSeen=tracker.kingUnlocked &&
-        GetPrivateProfileIntW(L"Rewards",L"HailToTheKingExhibit",0,tracker.file.c_str())==1;
+        host::setting(tracker.file,L"Rewards",L"HailToTheKingExhibit")==L"1";
     rc_runtime_init(&tracker.runtime);
     tracker.ready=true;
     for (unsigned i=0;i<count;++i) {
-        if (!tracker.file.empty() && GetPrivateProfileIntW(L"Unlocked",std::to_wstring(i+1).c_str(),0,tracker.file.c_str())==1) {
+        if (!tracker.file.empty() && host::setting(tracker.file,L"Unlocked",std::to_wstring(i+1).c_str())==L"1") {
             tracker.earned.set(i);
             continue;
         }

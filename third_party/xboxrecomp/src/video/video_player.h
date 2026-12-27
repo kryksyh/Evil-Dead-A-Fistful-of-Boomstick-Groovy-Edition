@@ -76,6 +76,11 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws);
  * or the window is closed (the process exits). Otherwise, or headless, it
  * just calls guest_main. */
 int  xbox_HostWindowMain(int (*guest_main)(void));
+/* Run a synchronous UI callback from the guest thread while the SDL
+ * framebuffer window is active. Returns zero when running headless. */
+int  xbox_HostWindowCall(void (*callback)(void *), void *context);
+int  xbox_FramebufferWindowMode(void);
+void xbox_FramebufferRequestWindowMode(int mode);
 #endif
 
 #endif /* BURNOUT3_VIDEO_PLAYER_H */

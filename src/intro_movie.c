@@ -3,6 +3,7 @@
 #include <dshow.h>
 #include "debug_menu.h"
 #include "game_audio_options.h"
+#include "host/windows/audio.h"
 #include "game_focus.h"
 #include "game_window.h"
 #include "movie_layout.h"

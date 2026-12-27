@@ -11,12 +11,13 @@
 #if defined(_WIN32)
 #define XA2_BACKEND_NAME "XAudio2"
 #include <stddef.h>
-void xa2_set_gain(float gain);
-float xa2_get_gain(void);
 int xa2_select_output(const wchar_t *device_id);
 #else
 #define XA2_BACKEND_NAME "SDL2"
 #endif
+
+void xa2_set_gain(float gain);
+float xa2_get_gain(void);
 
 /* Initialize the device backend. Returns 1 on success, 0 on failure. */
 int xa2_init(void);

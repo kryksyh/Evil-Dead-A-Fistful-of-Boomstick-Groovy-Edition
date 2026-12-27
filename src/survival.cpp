@@ -8,7 +8,9 @@
 #include <mutex>
 #include "survival_arena.h"
 #include "achievements.h"
-#include <windows.h>
+#include "host/profile.h"
+#include "platform/host_time.h"
+#include <cwchar>
 #include <algorithm>
 #include <iterator>
 #include <cmath>
@@ -103,7 +105,7 @@ struct Result {
     bool pending=false, retired=false, saved=true;
     Record score{};
 } result;
-std::wstring records;
+host::Path records;
 struct Board {
     const wchar_t *section;
     Record scores[std::size(stages)]{};
@@ -131,9 +133,8 @@ bool recordBest() {
     auto &b=board.scores[run.stage];
     const Record next={std::max(score.seconds,b.seconds),std::max(score.kills,b.kills),std::max(score.wave,b.wave)};
     wchar_t line[72];
-    swprintf_s(line,L"%u %u %u",next.seconds,next.kills,next.wave);
-    if (records.empty() || !WritePrivateProfileStringW(board.section,
-        recordKey(run.stage).c_str(),line,records.c_str())) return false;
+    std::swprintf(line,std::size(line),L"%u %u %u",next.seconds,next.kills,next.wave);
+    if (records.empty() || !host::write_setting(records,board.section,recordKey(run.stage),line)) return false;
     b=next;
     return true;
 }
@@ -544,12 +545,11 @@ extern "C" void survival_extra_shell(unsigned pool) {
 
 extern "C" void survival_init(const wchar_t *directory) {
     if (!directory || !*directory) return;
-    records=std::wstring(directory)+L"\\Deadite-Survival.ini";
+    records=host::profile_path(directory) / "Deadite-Survival.ini";
     for (auto *board:{&clean,&cheated}) for (unsigned i=0;i<std::size(stages);++i) {
-        wchar_t line[72];
-        GetPrivateProfileStringW(board->section,recordKey(i).c_str(),L"",line,72,records.c_str());
+        const auto line = host::setting(records,board->section,recordKey(i));
         Record b;
-        board->scores[i]=swscanf_s(line,L"%u %u %u",&b.seconds,&b.kills,&b.wave)==3 ? b : Record{};
+        board->scores[i]=std::swscanf(line.c_str(),L"%u %u %u",&b.seconds,&b.kills,&b.wave)==3 ? b : Record{};
     }
 }
 const survival::Arena *survival::activeArena() {
@@ -626,11 +626,11 @@ extern "C" int survival_begin(unsigned index) {
     discardPages();
     run=Run{};
     drops=Drops{};
-    run.book.rng=(GetTickCount() ^ unsigned(edition*2654435761u) ^ (index<<20)) | 1u;
+    run.book.rng=(unsigned(xbox_HostNowNs()/1000000) ^ unsigned(edition*2654435761u) ^ (index<<20)) | 1u;
     drops.nextDrop=2+run.book.random(3); // A pickup by the fourth kill, even on small maps.
     result=Result{};
     run.stage=index;
-    run.rotation=GetTickCount()%1009;
+    run.rotation=unsigned(xbox_HostNowNs()/1000000)%1009;
     run.phase=Phase::queued;
     if (cheat_gameplay(recomp_debug_cheats())) survival_mark_cheats();
     return 1;

@@ -1,4 +1,5 @@
 #include "debug_menu.h"
+#include "gameplay.h"
 #include "controller_input.h"
 #include "controller_rumble.h"
 #include "cheat_codes.h"
@@ -14,6 +15,7 @@
 #include "debug_menu_art.h"
 #include "keyboard_art.h"
 #include "game_audio_options.h"
+#include "host/windows/audio.h"
 #include "game_focus.h"
 #include "frontend_settings.h"
 #include "costume_preview.h"
@@ -195,24 +197,13 @@ void setControllerHints(bool useController) {
     }
 }
 
-template<class T> T *guest(uint32_t va) {
-    return reinterpret_cast<T *>(static_cast<uintptr_t>(va) + xbox_GetMemoryOffset());
-}
+using gameplay::guest;
+using gameplay::playerActor;
+using gameplay::playerHasControl;
+using gameplay::nativeNotebookOpen;
+using gameplay::cinematicCameraActive;
 bool playable() {
     return lastPlayable && xbox_HostNowNs() - lastPlayable < 180000000ull;
-}
-uint32_t playerActor() {
-    const uint32_t actor = *guest<uint32_t>(0x1619bdc);
-    return actor >= 0x80000000u && actor <= 0x83ffff00u &&
-           actor == *guest<uint32_t>(0x1651e78) ? actor : 0;
-}
-bool nativeNotebookOpen() {
-    // The notebook runs its own input loop with Ash and his camera still attached.
-    return *guest<uint32_t>(0x163d388) != 0; // retail getter 0x3B9F0
-}
-bool playerHasControl(uint32_t actor) {
-    return actor && !*guest<uint32_t>(0x163d21c) && !*guest<uint32_t>(0x165a040) &&
-           !*guest<uint32_t>(0x16379ac) && !*guest<uint32_t>(0x1628158) && !nativeNotebookOpen();
 }
 // The original campaign book is dispatched by the notebook loop after
 // controller polling (0x3BFC0). Use its pending spell slot, leaving the
@@ -235,10 +226,6 @@ bool requestStorySpell() {
     // Without a learned spell the native viewer has no valid page.
     return false;
 }
-bool cinematicCameraActive() {
-    return *guest<uint32_t>(0x1609e20) != 0;
-}
-
 enum class PortalPhase { idle, choosing, changing };
 struct StageWardrobe {
     wardrobe::Presence presence;
@@ -3167,32 +3154,15 @@ extern "C" float recomp_debug_level_step(float step) {
     if (quickReference.load()) return step; // skip portal, challenge clocks and map sampling
     const uint32_t actor = playerActor();
     updatePortal(actor,step);
-    const bool rush=boss_rush_active();
-    const bool assisted=achievements_assisted() || pending!=Move::none;
-    // Survival keeps cheat medals on a separate board. Debug teleports
-    // still invalidate both boards.
-    if (survival_active()) survival_tick(step,pending!=Move::none);
-    else {
-        const bool arcade=!rush && !recomp_jason_arcade && (*guest<unsigned>(0x165a08c)&1u)
-            && !story_museum_active() && *guest<unsigned>(0x16d5d0)==1;
-        const bool live=arcade && playerHasControl(actor) && !cinematicCameraActive()
-            && !(*guest<uint8_t>(0x162c9a8)&8);
-        survival_arcade_tick(live ? step : 0,arcade);
-    }
+    gameplay::tickChallenges(actor,step,pending!=Move::none);
     survivalStatus=survival::counters();
-    if (rush) boss_rush_tick(step,playerHasControl(actor),assisted,
-                             actor ? *guest<int16_t>(actor+0x110) : -1);
     // The camera can track another actor. Only move Ash with the player
     // camera, in the level loop, outside the title's modal/cinematic states.
     if (resumeActor && *guest<uint32_t>(0x163d21c)) return step;
     if (!playerHasControl(actor) || (resumeActor && actor != resumeActor)) {
         lastPlayable = 0; pending = Move::none; resumeActor = 0; return step;
     }
-    const uint32_t playerState=*guest<uint32_t>(0x1619bd8);
-    if (!survival_active() && !rush && !story_museum_active() && playerState && !*guest<uint32_t>(0x165a040))
-        achievements_sample(guest<char>(0x163e5a0),*guest<int16_t>(actor+0x110),
-            *guest<uint16_t>(playerState+0xfc),*guest<float>(0x16041c4),
-            guest<uint32_t>(0x1603dc0),guest<uint32_t>(0x16041e4));
+    gameplay::sampleAchievements(actor);
     Point position;
     memcpy(position.data(),guest<float>(actor+0x98),sizeof position);
     if (!std::all_of(position.begin(),position.end(),[](float x){return std::isfinite(x);}) ||

@@ -23,9 +23,10 @@
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>
 #include <string.h>
-#include <xbox/xboxrecomp.h>  /* RECOMP_TLS register declarations */
+#include "xbox_memory_layout.h"
 #include "input/xinput_xbox.h"
 #include "debug_menu.h"
+#include "host/host.h"
 #include "controller_input.h"
 #include "controller_rumble.h"
 #include "game_focus.h"
@@ -222,7 +223,7 @@ uint32_t recomp_guest_input_device_mask(uint32_t mask)
         const char *keyboard = getenv("RECOMP_KEYBOARD");
         keyboard_enabled = keyboard && *keyboard && *keyboard != '0';
     }
-    if (keyboard_enabled || ed_poll_pad(NULL)!=PAD_NONE)
+    if (keyboard_enabled || host_pad_connected())
         mask |= 1u;
     return mask;
 }

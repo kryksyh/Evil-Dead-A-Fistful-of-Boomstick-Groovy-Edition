@@ -5,7 +5,8 @@
 #include "achievements.h"
 #include "game_audio_options.h"
 #include "platform/host_time.h"
-#include <windows.h>
+#include "host/profile.h"
+#include <fstream>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -28,9 +29,10 @@ constexpr unsigned retailVersion = 0x023c03f7;
 constexpr unsigned retryBuffer = 0x160aae0;
 template<class T> T &ram(unsigned va) { return *reinterpret_cast<T *>(xbox_GetMemoryOffset()+va); }
 using Bytes = std::vector<unsigned char>;
-std::wstring folder;
+namespace fs = std::filesystem;
+fs::path folder;
 Bytes recovery, staged, entryLoadout, replayCheckpoint;
-struct LegacyKit { Bytes packet; ULONGLONG modified=0; };
+struct LegacyKit { Bytes packet; fs::file_time_type modified=fs::file_time_type::min(); };
 std::array<LegacyKit,chapterCount> legacyKits;
 const Bytes *replayKit=nullptr;
 unsigned reached = 1;
@@ -38,29 +40,29 @@ int requested = -1, active = -1, savedTier = -1;
 bool requestedRecovery = false, replay = false, armed = false;
 static bool museumRequested;
 static std::atomic<bool> museumActive{false};
-ULONGLONG eligibleSince = 0, retryAfter = 0;
-std::atomic<ULONGLONG> noticeUntil{0};
+uint64_t eligibleSince = 0, retryAfter = 0;
+std::atomic<uint64_t> noticeUntil{0};
 std::atomic<bool> replayNotice{false};
 std::atomic<bool> skipping{false};
-constexpr ULONGLONG skipHoldMs=450, hintRiseMs=160, hintStayMs=2200, hintFallMs=320;
+constexpr uint64_t skipHoldMs=450, hintRiseMs=160, hintStayMs=2200, hintFallMs=320;
 
 // Input and HUD snapshots share the frontend lock. The presenter samples these
 // timestamps at display time, including between guest simulation ticks.
 struct SkipHint {
     bool scene=false, completed=false;
     unsigned button=0, blocked=0;
-    ULONGLONG riseAt=0, visibleUntil=0, holdAt=0;
+    uint64_t riseAt=0, visibleUntil=0, holdAt=0;
     float from=0;
 
-    float opacity(ULONGLONG now) const {
+    float opacity(uint64_t now) const {
         if (!visibleUntil) return 0;
-        auto ramp = [now](ULONGLONG at, ULONGLONG duration) {
-            const float t = float(std::min(duration, now > at ? now-at : 0ull)) / float(duration);
+        auto ramp = [now](uint64_t at, uint64_t duration) {
+            const float t = float(std::min(duration, now > at ? now-at : uint64_t(0))) / float(duration);
             return t*t*(3.f-2.f*t);
         };
         return (from + (1.f-from)*ramp(riseAt,hintRiseMs)) * (1.f-ramp(visibleUntil,hintFallMs));
     }
-    void reveal(ULONGLONG now) {
+    void reveal(uint64_t now) {
         if (!visibleUntil || now >= visibleUntil) {
             from=opacity(now);
             riseAt=now;
@@ -68,9 +70,9 @@ struct SkipHint {
         visibleUntil=now+hintStayMs;
     }
 } skipHint;
-std::atomic<ULONGLONG> fadeOutAt{0}, fadeInAt{0};
-constexpr ULONGLONG fadeOutMs=140, fadeInMs=180;
-ULONGLONG sceneTimeMs() { return xbox_HostNowNs()/1000000ull; }
+std::atomic<uint64_t> fadeOutAt{0}, fadeInAt{0};
+constexpr uint64_t fadeOutMs=140, fadeInMs=180;
+uint64_t sceneTimeMs() { return xbox_HostNowNs()/1000000ull; }
 
 
 unsigned word(const void *data, size_t at) {
@@ -116,31 +118,17 @@ unsigned validPacket(const void *data, size_t available) {
     if (size < 0x430 || size > STORY_SAVE_CAPACITY || size > available || (size&15)) return 0;
     return unsigned(packetChecksum(data,size)) == word(data,20) ? size : 0;
 }
-bool readFile(const std::wstring &path, Bytes &out) {
-    HANDLE file = CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD size = GetFileSize(file,nullptr), actual=0;
-    bool ok = size > 0 && size <= STORY_SAVE_CAPACITY+256;
-    if (ok) {
-        out.resize(size);
-        ok = ReadFile(file,out.data(),size,&actual,nullptr) && actual == size;
-    }
-    CloseHandle(file);
-    if (!ok) out.clear();
-    return ok;
+bool readFile(const fs::path &path, Bytes &out) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > STORY_SAVE_CAPACITY + 256) return false;
+    out.resize(static_cast<size_t>(size));
+    if (file.seekg(0).read(reinterpret_cast<char *>(out.data()), size)) return true;
+    out.clear();
+    return false;
 }
-bool writeFile(const std::wstring &name,const void *data,DWORD size) {
-    if (folder.empty()) return false;
-    const auto dest = folder + name;
-    const auto tmp = dest + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-    HANDLE file = CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,0,nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD actual=0;
-    bool ok = WriteFile(file,data,size,&actual,nullptr) && actual==size && FlushFileBuffers(file);
-    CloseHandle(file);
-    if (ok) ok = MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) != 0;
-    if (!ok) DeleteFileW(tmp.c_str());
-    return ok;
+bool writeFile(const fs::path &name, const void *data, size_t size) {
+    return !folder.empty() && host::replace_file(folder / name, data, size);
 }
 std::wstring entryName(unsigned index) { return L"chapter-"+std::to_wstring(index+1)+L".entry"; }
 unsigned fingerprint(const unsigned char *data, unsigned size) {
@@ -154,11 +142,11 @@ bool writeRecord(const std::wstring &name, const void *data, unsigned size) {
     Bytes record(p,p+size);
     unsigned tag[] = {0x31504445u, fingerprint(p,size)};
     record.insert(record.end(),reinterpret_cast<unsigned char *>(tag),reinterpret_cast<unsigned char *>(tag+2));
-    return writeFile(name,record.data(),DWORD(record.size()));
+    return writeFile(name,record.data(),record.size());
 }
 bool readRecord(const std::wstring &name, Bytes &out, bool world) {
     Bytes record;
-    if (!readFile(folder+name,record)) return false;
+    if (!readFile(folder / name,record)) return false;
     unsigned size = validPacket(record.data(),record.size());
     if (!size || size+8 != record.size() || word(record.data(),size)!=0x31504445u ||
         fingerprint(record.data(),size)!=word(record.data(),size+4) || indexOf(word(record.data(),8))<0 ||
@@ -233,7 +221,7 @@ void remember(Kit kit) {
 }
 bool loadClear() {
     Bytes data;
-    if (!readFile(folder+L"new-game-plus.dat",data) || data.size()!=sizeof(Kit)) return false;
+    if (!readFile(folder / L"new-game-plus.dat",data) || data.size()!=sizeof(Kit)) return false;
     Kit kit;
     memcpy(&kit,data.data(),sizeof(kit));
     if (kit.version!=Kit{}.version || kit.check!=digest(kit) || (kit.gear&~allowed()) ||
@@ -396,7 +384,7 @@ unsigned bestTime=0;
 void reset() {
     run={}; bestTime=0;
     Bytes bytes;
-    if (readFile(folder+bestFile,bytes) && bytes.size()==12 && word(bytes.data(),0)==0x31525342 &&
+    if (readFile(folder / bestFile,bytes) && bytes.size()==12 && word(bytes.data(),0)==0x31525342 &&
         word(bytes.data(),8)==fingerprint(bytes.data(),8) && word(bytes.data(),4)<maxTime)
         bestTime=word(bytes.data(),4);
 }
@@ -716,12 +704,13 @@ extern "C" int story_duplicate_spell(unsigned id) {
 
 extern "C" void story_init(const wchar_t *profile) {
     recovery.clear(); legacyKits={}; reached=1;
-    folder=std::wstring(profile)+L"\\Story";
-    CreateDirectoryW(folder.c_str(),nullptr);
-    folder+=L"\\";
+    const auto root = host::profile_path(profile);
+    folder = root / "Story";
+    std::error_code error;
+    fs::create_directories(folder, error);
     rush::reset();
     Bytes data;
-    if (readFile(folder+L"chapters.dat",data) && data.size()==4) {
+    if (readFile(folder / L"chapters.dat",data) && data.size()==4) {
         unsigned saved=word(data.data(),0);
         if (saved && saved<=chapterCount) reached=saved;
     }
@@ -729,31 +718,24 @@ extern "C" void story_init(const wchar_t *profile) {
     unsigned known=reached;
     Bytes ending;
     for (unsigned i=0;i<chapterCount;++i) if (clears[i]) known=std::max(known,std::min(chapterCount,i+2));
-    std::wstring slots=std::wstring(profile)+L"\\UDATA\\5451000b\\";
-    WIN32_FIND_DATAW item{};
-    HANDLE cursor=FindFirstFileW((slots+L"*").c_str(),&item);
-    if (cursor!=INVALID_HANDLE_VALUE) {
-        do {
-            if (!(item.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || item.cFileName[0]==L'.') continue;
-            const std::wstring path=slots+item.cFileName+L"\\SAVEDGAME.DAT";
-            if (!readFile(path,data) || !validPacket(data.data(),data.size())) continue;
-            if (plus::tagged(data)) continue;
-            auto sequence=word(data.data(),8);
-            if (sequence==11 && spellOffset(data.data(),word(data.data(),0))) ending=data;
-            int index=indexOf(sequence);
-            if (index>=0) {
-                WIN32_FILE_ATTRIBUTE_DATA attrs{};
-                GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&attrs);
-                const ULONGLONG modified=(ULONGLONG(attrs.ftLastWriteTime.dwHighDateTime)<<32)|attrs.ftLastWriteTime.dwLowDateTime;
-                if (modified>=legacyKits[index].modified) legacyKits[index]={data,modified};
-                if (!(word(data.data(),12)&1) && GetFileAttributesW((folder+entryName(index)).c_str())==INVALID_FILE_ATTRIBUTES)
-                    writeRecord(entryName(index),data.data(),word(data.data(),0));
-            }
-            if (sequence==5) index=4;
-            if (sequence==11) index=8;
-            if (index>=0) known=std::max(known,unsigned(index+1));
-        } while (FindNextFileW(cursor,&item));
-        FindClose(cursor);
+    const auto slots = root / "UDATA" / "5451000b";
+    for (fs::directory_iterator it(slots, error), end; it != end; it.increment(error)) {
+        if (!it->is_directory(error) || it->path().filename().native()[0] == '.') continue;
+        const auto path = it->path() / "SAVEDGAME.DAT";
+        if (!readFile(path,data) || !validPacket(data.data(),data.size())) continue;
+        if (plus::tagged(data)) continue;
+        auto sequence=word(data.data(),8);
+        if (sequence==11 && spellOffset(data.data(),word(data.data(),0))) ending=data;
+        int index=indexOf(sequence);
+        if (index>=0) {
+            const auto modified = fs::last_write_time(path, error);
+            if (modified>=legacyKits[index].modified) legacyKits[index]={data,modified};
+            if (!(word(data.data(),12)&1) && !fs::exists(folder / entryName(index), error) && !error)
+                writeRecord(entryName(index),data.data(),word(data.data(),0));
+        }
+        if (sequence==5) index=4;
+        if (sequence==11) index=8;
+        if (index>=0) known=std::max(known,unsigned(index+1));
     }
     if (readRecord(L"checkpoint.dat",recovery,true))
         known=std::max(known,unsigned(indexOf(word(recovery.data(),8))+1));
@@ -781,10 +763,8 @@ extern "C" int story_museum_available() {
     const wchar_t *files[] = {L"game/Maps/BINXMF/EDMap3.BIN", L"game/Maps/BINXMF/EDMap3.XMF",
                               L"game/Maps/NAI/EDMap3.nai", L"media/museum/gallery.bin"};
     for (const auto *path : files) {
-        WIN32_FILE_ATTRIBUTE_DATA file{};
-        if (!GetFileAttributesExW(path,GetFileExInfoStandard,&file) ||
-            (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(file.nFileSizeLow || file.nFileSizeHigh))
-            return 0;
+        std::error_code error;
+        if (!fs::is_regular_file(path, error) || !fs::file_size(path, error) || error) return 0;
     }
     return 1;
 }
@@ -910,7 +890,7 @@ extern "C" int story_checkpoint_due() {
     int tier=journalTier();
     if (savedTier<0) savedTier=tier;
     if (tier<=savedTier) { eligibleSince=0; return 0; }
-    ULONGLONG now=GetTickCount64();
+    uint64_t now=sceneTimeMs();
     if (!eligibleSince) eligibleSince=now;
     return now-eligibleSince>=1500 && now>=retryAfter;
 }
@@ -919,14 +899,14 @@ extern "C" void story_store_checkpoint(const void *save) {
     if (boss_rush_active() || !size || (word(save,12)&1)==0 || indexOf(word(save,8))!=active ||
         plus::readProgress(save,size).playing!=plus::run.playing ||
         (!replay && !writeRecord(plus::run.playing ? L"plus-checkpoint.dat" : L"checkpoint.dat",save,size))) {
-        retryAfter=GetTickCount64()+30000;
+        retryAfter=sceneTimeMs()+30000;
         return;
     }
     const auto *p=static_cast<const unsigned char *>(save);
     retryPacket().assign(p,p+size);
     armed=true; savedTier=journalTier(); eligibleSince=0;
     replayNotice=replay;
-    noticeUntil=GetTickCount64()+3000;
+    noticeUntil=sceneTimeMs()+3000;
 }
 extern "C" void story_manual_saved() { armed=false; }
 extern "C" int story_can_retry() {
@@ -949,8 +929,8 @@ extern "C" int story_cutscene_input(unsigned held, int button_pressed) {
     }
     dialogue_audio_tick((scene || (paused && state>=1 && state<=4 && currentChapter()>=0)) &&
                         !museumActive && !fadeOutAt.load() && !skipping.load(),paused);
-    const ULONGLONG now=sceneTimeMs();
-    ULONGLONG out=fadeOutAt.load(), in=fadeInAt.load();
+    const uint64_t now=sceneTimeMs();
+    uint64_t out=fadeOutAt.load(), in=fadeInAt.load();
     if (!scene) {
         skipHint={}; skipping=false;
         if (out && !in) {
@@ -1001,11 +981,11 @@ extern "C" unsigned story_scene_brightness() {
         const unsigned state=ram<unsigned>(0x1609e20);
         if (state>=1 && state<=4) return 0;
     }
-    const ULONGLONG out=fadeOutAt.load(), in=fadeInAt.load();
+    const uint64_t out=fadeOutAt.load(), in=fadeInAt.load();
     if (!out) return 256;
-    const ULONGLONG now=sceneTimeMs();
-    const ULONGLONG at=in ? in : out, duration=in ? fadeInMs : fadeOutMs;
-    const float t=float(std::min(duration,now>at ? now-at : 0ull))/float(duration);
+    const uint64_t now=sceneTimeMs();
+    const uint64_t at=in ? in : out, duration=in ? fadeInMs : fadeOutMs;
+    const float t=float(std::min(duration,now>at ? now-at : uint64_t(0)))/float(duration);
     const unsigned eased=unsigned(256.f*t*t*(3.f-2.f*t)+.5f);
     return in ? eased : 256-eased;
 }
@@ -1023,7 +1003,7 @@ extern "C" void story_skip_finished() {
 }
 extern "C" StoryHudNotice story_hud_notice() {
     if (skipHint.scene) {
-        const ULONGLONG now=sceneTimeMs();
+        const uint64_t now=sceneTimeMs();
         const unsigned opacity=unsigned(256.f*skipHint.opacity(now)+.5f);
         if (opacity) {
             int fill=0;
@@ -1032,7 +1012,7 @@ extern "C" StoryHudNotice story_hud_notice() {
                 fill=int(256*std::min(skipHoldMs,now-skipHint.holdAt)/skipHoldMs);
             return {nullptr,opacity,fill,skipHint.button};
         }
-    } else if (noticeUntil.load()>GetTickCount64()) {
+    } else if (noticeUntil.load()>sceneTimeMs()) {
         return {replayNotice.load() ? L"Replay checkpoint" : L"Checkpoint saved",256,-1,0};
     }
     return {nullptr,0,-1,0};

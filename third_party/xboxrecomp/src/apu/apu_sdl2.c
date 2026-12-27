@@ -39,6 +39,18 @@
 #define SDLA_NUM_BUFS_MAX        8
 
 static SDL_AudioDeviceID g_dev;
+static SDL_atomic_t g_gain = { SDL_MIX_MAXVOLUME };
+
+void xa2_set_gain(float gain)
+{
+    gain = gain < 0 ? 0 : gain > 1 ? 1 : gain;
+    SDL_AtomicSet(&g_gain, (int)(gain * SDL_MIX_MAXVOLUME + 0.5f));
+}
+
+float xa2_get_gain(void)
+{
+    return (float)SDL_AtomicGet(&g_gain) / SDL_MIX_MAXVOLUME;
+}
 static int       g_buf_samples = SDLA_BUF_SAMPLES_DEFAULT;
 static int       g_num_bufs    = SDLA_NUM_BUFS_DEFAULT;
 static int       g_initialized;
@@ -167,10 +179,22 @@ int xa2_is_active(void)
 int xa2_submit_samples(const int16_t *samples, int num_samples)
 {
     if (!g_initialized || !g_dev || num_samples <= 0) return 0;
-    if (SDL_QueueAudio(g_dev, samples,
-                       (Uint32)num_samples * SDLA_CHANNELS * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());
-        return 0;
+    const int gain = SDL_AtomicGet(&g_gain);
+    int16_t scaled[256 * SDLA_CHANNELS];
+    for (int offset = 0; offset < num_samples; ) {
+        const int frames = SDL_min(256, num_samples - offset);
+        const Uint32 bytes = (Uint32)frames * SDLA_CHANNELS * sizeof(int16_t);
+        const int16_t *data = samples + offset * SDLA_CHANNELS;
+        if (gain != SDL_MIX_MAXVOLUME) {
+            memset(scaled, 0, bytes);
+            SDL_MixAudioFormat((Uint8 *)scaled, (const Uint8 *)data, AUDIO_S16SYS, bytes, gain);
+            data = scaled;
+        }
+        if (SDL_QueueAudio(g_dev, data, bytes) != 0) {
+            fprintf(stderr, "[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());
+            return 0;
+        }
+        offset += frames;
     }
     g_frames_written++;
     g_samples_queued += (uint64_t)num_samples;

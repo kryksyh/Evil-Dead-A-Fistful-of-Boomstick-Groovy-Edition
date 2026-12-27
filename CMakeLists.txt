@@ -8,18 +8,25 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/recomp_funcs.h")
-    message(FATAL_ERROR "Missing translated game files. Run Setup.cmd from this folder before configuring.")
+option(BOOMSTICK_HOST_ONLY "Compile the host and runtime without a disc or translated guest" OFF)
+if(NOT BOOMSTICK_HOST_ONLY AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/recomp_funcs.h")
+    message(FATAL_ERROR "Missing translated game files. See the platform setup instructions in BUILDING.md or set BOOMSTICK_HOST_ONLY=ON.")
 endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # Common definitions
-add_compile_definitions(
-    WIN32_LEAN_AND_MEAN
-    NOMINMAX
-)
+if(WIN32)
+    add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+elseif(UNIX)
+    # The title feeds the NV2A push-buffer executor directly. SDL presents
+    # its guest framebuffer, so no D3D8 translation or GL loader is needed.
+    set(XBOXRECOMP_BUILD_D3D8 OFF)
+    find_package(SDL2 REQUIRED)
+else()
+    message(FATAL_ERROR "Unsupported Boomstick host")
+endif()
 
 # ── xboxrecomp toolkit ──────────────────────────────────────────
 #
@@ -39,7 +46,7 @@ endif()
 # programs and builds without the local XBE continue to use the interpreter.
 find_package(Python3 QUIET COMPONENTS Interpreter)
 set(TITLE_XBE "${CMAKE_CURRENT_SOURCE_DIR}/game/Default.xbe")
-if(Python3_Interpreter_FOUND AND EXISTS "${TITLE_XBE}")
+if(NOT BOOMSTICK_HOST_ONLY AND Python3_Interpreter_FOUND AND EXISTS "${TITLE_XBE}")
     set(VERTEX_HEADER "${CMAKE_CURRENT_BINARY_DIR}/title_vertex_programs.h")
     set(VERTEX_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/src/compile_vertex_programs.py")
     add_custom_command(OUTPUT "${VERTEX_HEADER}"
@@ -65,59 +72,84 @@ endif()
 # is silently left out of the build and shows up as unresolved externals.
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 
-# Core game sources
 set(GAME_SOURCES
     src/main.c
+    src/recomp_manual.c
     src/ash_cape.cpp
     src/ash_forelock.cpp
     src/ash_sword.cpp
     src/ash_voice.cpp
-    src/dialogue_audio.cpp
     src/ashley_voice.cpp
     src/ash_mouth.cpp
-    src/game_map.cpp
-    src/notebook_ink.cpp
-    src/map_plan.cpp
-    src/museum_gallery.cpp
-    src/museum_entrance.cpp
-    src/crystal_lake.cpp
-    src/costume_preview.cpp
-    src/debug_menu.cpp
+    src/dialogue_audio.cpp
     src/game_audio_options.cpp
-    src/dialogue_subtitles.c
-    src/scene_visibility.c
     src/game_focus.cpp
-    src/jason_encounter.c
     src/player_controls.c
-    src/debug_menu_art.cpp
-    src/intro_movie.c
-    src/movie_frames.cpp
-    src/level_renderer.cpp
-    src/stage_lighting.cpp
-    src/stage_shadows.cpp
-    src/wardrobe_vortex.cpp
-    src/survival_walls.cpp
-    src/ui_textures.cpp
-    src/town_backdrop.cpp
-    src/recomp_manual.c
-    src/controller_input.cpp
-    src/controller_rumble.cpp
-    # Add game-specific sources here, e.g.:
-    # src/asset_loader.c
-    # src/custom_renderer.c
+    src/achievements.cpp
+    src/story_progress.cpp
+    src/survival.cpp
+    src/survival_music.cpp
+    src/survival_pages.cpp
+    src/survival_arena.cpp
 )
 
-# The recomp pipeline also generates a dispatch header and function declarations.
-# These are included by the generated .c files:
-#   src/recomp/gen/recomp_funcs.h    - extern declarations for all recompiled functions
-#   src/recomp/recomp_dispatch.h     - binary search dispatch table
-#   src/recomp/recomp_types.h        - register model, ICALL macros, MEM helpers
+if(WIN32)
+    list(APPEND GAME_SOURCES
+        src/host/windows/entry.c
+        src/host/windows/profile.cpp
+        src/host/windows/audio.cpp
+        src/game_map.cpp
+        src/notebook_ink.cpp
+        src/map_plan.cpp
+        src/museum_gallery.cpp
+        src/museum_entrance.cpp
+        src/crystal_lake.cpp
+        src/costume_preview.cpp
+        src/debug_menu.cpp
+        src/debug_menu_art.cpp
+        src/intro_movie.c
+        src/movie_frames.cpp
+        src/level_renderer.cpp
+        src/stage_lighting.cpp
+        src/stage_shadows.cpp
+        src/wardrobe_vortex.cpp
+        src/survival_walls.cpp
+        src/ui_textures.cpp
+        src/town_backdrop.cpp
+        src/controller_input.cpp
+        src/controller_rumble.cpp
+    )
+else()
+    list(APPEND GAME_SOURCES
+        src/host/sdl/entry.cpp
+        src/host/sdl/profile.cpp
+        src/host/sdl/frontend.cpp
+        src/host/sdl/optional.c
+    )
+endif()
 
-add_executable(${PROJECT_NAME} WIN32
-    ${GAME_SOURCES}
-    ${RECOMP_GEN_SOURCES}
-)
+if(BOOMSTICK_HOST_ONLY)
+    add_library(${PROJECT_NAME} OBJECT ${GAME_SOURCES})
+else()
+    add_executable(${PROJECT_NAME} WIN32 ${GAME_SOURCES} ${RECOMP_GEN_SOURCES}
+        src/dialogue_subtitles.c src/scene_visibility.c src/jason_encounter.c)
+    if(APPLE)
+        # Keep the original disc and generated data outside the app bundle.
+        set_target_properties(${PROJECT_NAME} PROPERTIES
+            MACOSX_BUNDLE TRUE
+            MACOSX_BUNDLE_BUNDLE_NAME "Boomstick"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "org.xboxrecomp.boomstick"
+            OUTPUT_NAME "Boomstick")
+    endif()
+endif()
+target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
+if(NOT WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2)
+    # The generated code aliases guest RAM through several scalar types.
+    target_compile_options(${PROJECT_NAME} PRIVATE -fno-strict-aliasing -fwrapv)
+endif()
 
+if(WIN32 AND NOT BOOMSTICK_HOST_ONLY)
 # Bake world-space fixture positions from the installed campaign and arcade maps.
 set(STAGE_MAPS "")
 foreach(index RANGE 1 6)
@@ -289,23 +321,25 @@ if(FFMPEG_EXECUTABLE)
     add_dependencies(${PROJECT_NAME} story_intro_media)
 endif()
 
-# Link against the xboxrecomp umbrella target (all 6 runtime libraries)
+endif() # Windows renderer and media assets
+
 # Offline trigger evaluator, rcheevos 1433173220a7eaede6a9ed7a18e94117be1821e0.
 set(RC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rcheevos)
 file(GLOB RC_RULE_SOURCES CONFIGURE_DEPENDS "${RC_ROOT}/src/rcheevos/*.c")
 add_library(achievement_runtime STATIC ${RC_RULE_SOURCES} ${RC_ROOT}/src/rc_util.c
     ${RC_ROOT}/src/rc_compat.c ${RC_ROOT}/src/rhash/md5.c)
 target_include_directories(achievement_runtime PUBLIC ${RC_ROOT}/include)
-target_sources(${PROJECT_NAME} PRIVATE src/achievements.cpp src/story_progress.cpp src/survival.cpp src/survival_music.cpp src/survival_pages.cpp src/survival_arena.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp achievement_runtime)
 
-# The .NET launcher uses the same controller reader as the standalone game.
-# Keep it beside the offline installer so it works before a disc is imported.
-add_library(boomstick_pad SHARED src/controller_input.cpp)
-target_compile_definitions(boomstick_pad PRIVATE ED_LAUNCHER_PAD)
-target_compile_features(boomstick_pad PRIVATE cxx_std_17)
-target_link_libraries(boomstick_pad PRIVATE user32 hid $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>)
-add_dependencies(${PROJECT_NAME} boomstick_pad)
+if(WIN32)
+    # The .NET launcher uses the same controller reader as the standalone game.
+    # Keep it beside the offline installer so it works before a disc is imported.
+    add_library(boomstick_pad SHARED src/controller_input.cpp)
+    target_compile_definitions(boomstick_pad PRIVATE ED_LAUNCHER_PAD)
+    target_compile_features(boomstick_pad PRIVATE cxx_std_17)
+    target_link_libraries(boomstick_pad PRIVATE user32 hid $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>)
+    add_dependencies(${PROJECT_NAME} boomstick_pad)
+endif()
 
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -330,26 +364,28 @@ else()
 endif()
 
 option(EVIL_DEAD_PLAYTEST "Use the separate Windows playtest profile" OFF)
-if(EVIL_DEAD_PLAYTEST)
-    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS EVIL_DEAD_PLAYTEST)
+if(WIN32 AND EVIL_DEAD_PLAYTEST)
+    set_property(SOURCE src/host/windows/entry.c APPEND PROPERTY COMPILE_DEFINITIONS EVIL_DEAD_PLAYTEST)
 endif()
 
-# Windows SDK libraries needed at link time
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    d3d11
-    windowscodecs
-    dxgi
-    dxguid
-    hid
-    $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
-    winmm
-    # Lets the fault handler resolve the host RIP back to the generated
-    # function's symbol, i.e. to the guest function that faulted.
-    dbghelp
-    strmiids
-    quartz
-    d3dcompiler
-)
+if(WIN32)
+    # Windows SDK libraries needed at link time
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        d3d11
+        windowscodecs
+        dxgi
+        dxguid
+        hid
+        $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
+        winmm
+        # Lets the fault handler resolve the host RIP back to the generated
+        # function's symbol, i.e. to the guest function that faulted.
+        dbghelp
+        strmiids
+        quartz
+        d3dcompiler
+    )
+endif()
 
 # MSVC-specific: large address aware, increase section limit for big generated files
 if(MSVC)

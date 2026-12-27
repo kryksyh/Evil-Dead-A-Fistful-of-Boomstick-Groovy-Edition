@@ -1,4 +1,5 @@
 #define _CRT_RAND_S
+#include "host/strings.h"
 #include "jason_arcade.h"
 #include "lake_result.h"
 #include "game_audio_options.h"
@@ -7,7 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <intrin.h>
+#include "host/encounter.h"
 
 /* Encounter state survives the actor reset between lives, never a retry. */
 static enum { FIRST_LIFE, AFTER_LIGHTNING, LAKE_WON } lake_ending;
@@ -18,7 +19,7 @@ int recomp_jason_silent_event(uint32_t event)
     const char *bank = (const char *)XBOX_PTR(MEM32(event + 0x80));
     uint32_t cue = MEM32(event + 0x84);
     /* Leave room for the scripted sign-off on the killing blow. */
-    if (lake_ending == LAKE_WON && !_stricmp(bank, "ashA.") &&
+    if (lake_ending == LAKE_WON && !host_strcasecmp(bank, "ashA.") &&
         (cue == 0x152d952bu || cue == 0x01999c6bu || cue == 0x1131de2bu))
         return 1;  /* ASH_KILL, ASH_COMBO, ASH_TAUNT */
     // Character banks contain hit, death and taunt recordings. Some also
@@ -29,7 +30,7 @@ int recomp_jason_silent_event(uint32_t event)
         return 0;  // AI_WALK, AI_RUN, ATTACK_SWIPE
     int silent = cue == 0x192f074au;  // DEADITE_HURT_FLINCH, including bank fallback
     for (size_t i = 0; !silent && i < sizeof(voices)/sizeof(voices[0]); ++i)
-        silent = !_stricmp(bank, voices[i]);
+        silent = !host_strcasecmp(bank, voices[i]);
     if (silent) {
         static int trace = -1;
         if (trace < 0) trace = getenv("RECOMP_TRACE_ASH_VOICE") != NULL;
@@ -250,17 +251,17 @@ static int opening_pending;
 static double fight_frames;
 static unsigned landed_hits;
 static unsigned lake_visit;
-static volatile long visible_visit;
+static HostCounter visible_visit;
 extern void recomp_play_lake_opening(void);
 
 unsigned recomp_jason_live_visit(void)
 {
-    return recomp_jason_arcade ? (unsigned)_InterlockedCompareExchange(&visible_visit, 0, 0) : 0;
+    return recomp_jason_arcade ? (unsigned)host_counter_read(&visible_visit) : 0;
 }
 
 void recomp_jason_prepare_opening(void)
 {
-    _InterlockedExchange(&visible_visit, 0);
+    host_counter_set(&visible_visit, 0);
     opening_pending = recomp_jason_arcade;
     if (recomp_jason_arcade) {
         ++lake_visit;
@@ -288,7 +289,7 @@ void recomp_jason_start_opening(uint32_t player)
     opening_pending = 0;
     recomp_play_lake_opening();
     /* Skip, normal playback and a missing movie all return through here. */
-    _InterlockedExchange(&visible_visit, (long)lake_visit);
+    host_counter_set(&visible_visit, lake_visit);
 }
 
 void recomp_jason_reset(void)
@@ -357,7 +358,7 @@ static int choose_move(float distance, float alignment, float delta_y)
             total += weights[i];
         }
     unsigned roll;
-    if (rand_s(&roll)) roll = 0;
+    if (host_random(&roll)) roll = 0;
     roll %= total;
     for (unsigned i = 0; i < MOVE_COUNT; ++i) {
         if (roll < weights[i]) return (int)i;
@@ -424,7 +425,7 @@ static int try_revival(uint32_t actor, uint32_t player)
     unsigned roll;
     const LakeResult result = { (unsigned)(fight_frames / 30.), landed_hits,
                                 (const uint8_t *)XBOX_PTR(0x162952C) };
-    if (lake_ending == AFTER_LIGHTNING || rand_s(&roll) || (roll & 3u) ||
+    if (lake_ending == AFTER_LIGHTNING || host_random(&roll) || (roll & 3u) ||
         !recomp_play_lake_revival(&result)) {
         int returned = lake_ending == AFTER_LIGHTNING;
         lake_ending = LAKE_WON;

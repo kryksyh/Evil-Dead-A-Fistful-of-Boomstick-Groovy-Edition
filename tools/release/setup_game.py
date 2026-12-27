@@ -1,7 +1,8 @@
-"""Windows first-run setup. All generated files stay in this extracted package."""
+"""Prepare a local disc and build the native host for this platform."""
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -93,15 +94,100 @@ def prepare(run=run):
     run("release/media.py")
 
 
+def identify_xbe(source):
+    """Read just the executable, without extracting or modifying the image."""
+    if source.is_dir():
+        source = source / "Default.xbe"
+    if source.name.lower() == "default.xbe":
+        with source.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    else:
+        sys.path.insert(0, str(ROOT / "launcher"))
+        from disc import DiscError, Image
+        with source.open("rb") as stream:
+            try:
+                image = Image(stream, ["Default.xbe"])
+            except DiscError as error:
+                raise ValueError(str(error)) from error
+            location = image.entries.get("default.xbe")
+            if not location or not 0 < location[1] <= 32 * 1024 * 1024:
+                raise ValueError("Missing or invalid Default.xbe in the Xbox image.")
+            offset, size = location
+            stream.seek(offset)
+            actual = hashlib.sha256(stream.read(size)).hexdigest()
+    print(f"Default.xbe SHA-256: {actual}")
+    if actual != MANIFEST["Default.xbe"]:
+        raise ValueError("This executable does not match the U.S. release targeted by the translation edits.")
+    print("Executable matches. Full setup also checks the rest of the disc.")
+
+
+def install_native(source):
+    # Reuse the launcher reader, which imports into an empty tree and checks
+    # Default.xbe before streaming any of the other manifest entries.
+    if GAME.is_symlink():
+        raise ValueError("Refusing to install into a game directory link.")
+    if GAME.exists():
+        if source and source.resolve() != GAME.resolve():
+            raise ValueError("game/ already exists. Omit the path to reuse it, or use a clean checkout.")
+        verify_disc(GAME)
+        return
+    if not source:
+        raise ValueError("Supply a U.S. Xbox ISO, XISO or extracted disc folder.")
+    sys.path.insert(0, str(ROOT / "launcher"))
+    from disc import DiscError, import_game
+    print(f"Importing and verifying {len(MANIFEST)} disc files ...", flush=True)
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        stage = Path(tmp) / "game"
+        try:
+            import_game(source, stage, MANIFEST, lambda *_: None, lambda: None)
+        except DiscError as error:
+            raise ValueError(str(error)) from error
+        stage.rename(GAME)
+
+
+def build_native(source):
+    if not shutil.which("cmake"):
+        raise ValueError("Install CMake and the dependencies in BUILDING.md first.")
+    try:
+        import capstone
+    except ImportError as error:
+        raise ValueError("Install capstone==5.0.7 in the build environment first.") from error
+    install_native(source)
+    marker = ROOT / ".setup-incomplete"
+    marker.touch()
+    run("release/guest.py")
+    build = ROOT / "build-native"
+    subprocess.run(["cmake", "-S", ROOT, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+                    "-DBOOMSTICK_HOST_ONLY=OFF", f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
+    subprocess.run(["cmake", "--build", build, "--config", "Release",
+                    "--parallel", os.getenv("CMAKE_BUILD_PARALLEL_LEVEL", "4")], check=True)
+    name = "Boomstick.app" if sys.platform == "darwin" else "evil_dead_recomp"
+    target = build / name
+    if not target.exists():
+        target = build / "Release" / name
+    if not target.exists():
+        raise ValueError(f"Missing native build output: {name}")
+    marker.unlink()
+    print(f"Ready. Launch {target}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("disc", type=Path, nargs="?", help="Path to the extracted Xbox game files")
+    parser.add_argument("disc", type=Path, nargs="?", help="Extracted Xbox game directory, or ISO/XISO on macOS and Linux")
     parser.add_argument("--source", action="store_true", help="Build from source even with a supplied executable")
-    parser.add_argument("--verify-disc", action="store_true", help="Check the supplied folder without installing")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--identify-xbe", action="store_true", help="Identify the executable in a folder, ISO or XISO without installing")
+    mode.add_argument("--verify-disc", action="store_true", help="Check the supplied folder without installing")
     args = parser.parse_args()
+    if args.identify_xbe:
+        identify_xbe(args.disc or GAME)
+        return
     if args.verify_disc:
         verify_disc(args.disc or GAME)
         print("Disc verification passed.")
+        return
+    if os.name == "posix":
+        build_native(args.disc)
         return
     build = args.source or not (ROOT / EXE).is_file()
     compile_cmd = ROOT / "tools/release/compile.cmd"

@@ -1,3 +1,4 @@
+#include "host/strings.h"
 #include "ash_voice.h"
 #include "sound_event.h"
 #include "dialogue_audio.h"
@@ -62,7 +63,7 @@ std::atomic<bool> ashleyReady{false};
 std::array<std::vector<int16_t>,6> lakeSteps;
 
 unsigned lakeFootstep(const char *bank, uint32_t hash) {
-    if (!recomp_jason_arcade || _strnicmp(bank,"La.",3)) return 0;
+    if (!recomp_jason_arcade || host_strncasecmp(bank,"La.",3)) return 0;
     bool player = hash == eventHash("ASH_WALK_CONC") || hash == eventHash("ASH_RUN_CONC");
     if (!player && hash != eventHash("AI_WALK_CONC") && hash != eventHash("AI_RUN_CONC"))
         return 0;
@@ -106,11 +107,11 @@ bool voicedEvent(uint32_t channel) {
     if (!event || !word(event + 0x80)) return false;
     const char *bank = guest<char>(word(event + 0x80));
     uint32_t hash = word(event + 0x84);
-    if (!_strnicmp(bank,"vo.",3)) bindingDialogue=hash;
+    if (!host_strncasecmp(bank,"vo.",3)) bindingDialogue=hash;
     bindingStep = lakeFootstep(bank, hash);
-    bool ash = (!_strnicmp(bank, "vo.", 3) && dialogue.count(hash)) ||
-               (!_strnicmp(bank, "ashA.", 5) && playerVocals.count(hash)) ||
-               (!_strnicmp(bank, "La.", 3) && hash == eventHash("QUIT_QUERY"));
+    bool ash = (!host_strncasecmp(bank, "vo.", 3) && dialogue.count(hash)) ||
+               (!host_strncasecmp(bank, "ashA.", 5) && playerVocals.count(hash)) ||
+               (!host_strncasecmp(bank, "La.", 3) && hash == eventHash("QUIT_QUERY"));
     if (trace) std::fprintf(stderr,"[ASH-VOICE] bank %.12s event %08x speaker %s\n",
                             bank,hash,ash ? "Ash" : "other");
     if (trace && ash && hash == eventHash("ASH_KILL") && word(instance+0x24))

@@ -2,6 +2,52 @@
 
 Groovy Edition is an unofficial, AI-assisted Windows x64 recompilation of the original 2003 Xbox game. Play the campaign and Arcade challenges with widescreen support, higher frame rates and remappable controls, or take on Deadite Survival and Boss Rush. You’ll need your own copy of the Xbox game.
 
+## Native macOS build
+
+This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. The game runs at 640×480 in a resizable window. The app loads the original disc assets from the checkout. Keep the app in its build directory.
+
+**Build status.** The arm64 host compiles with Apple Clang and LLVM. The app bundle has linked using temporary guest stubs. A complete build and gameplay with the supported disc are still unverified. Linux uses the same SDL sources and has not been built yet.
+
+### Prepare a Mac
+
+Install the Xcode Command Line Tools and make sure CMake 3.20 or later, Python 3.13, SDL2 and OpenSSL are available. With Homebrew, the dependencies can be installed with `brew install cmake python@3.13 sdl2 openssl`. From the checkout root, create the local translation environment.
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install capstone==5.0.7
+```
+
+### Import and build
+
+Use your own [supported disc](#supported-disc). The first command reads only the executable from the ISO and reports its SHA-256. It also accepts an XISO, extracted directory or `Default.xbe`. A different executable requires separate translation metadata and edits.
+
+```sh
+.venv/bin/python tools/release/setup_game.py --identify-xbe "/path/to/Boomstick.iso"
+.venv/bin/python tools/release/setup_game.py "/path/to/Boomstick.iso"
+open build-native/Boomstick.app
+```
+
+Setup verifies all 891 files while staging a private copy under `game/`. It generates the translated sources in `src/recomp/gen/` and builds the app. Both directories are ignored by Git. Rerun setup without a disc argument to reuse the installed files. After source-only changes, rebuild with `cmake --build build-native --parallel 4`. For console logs, launch `build-native/Boomstick.app/Contents/MacOS/Boomstick` from Terminal. The executable accepts an optional path to a prepared checkout.
+
+To compile the host and runtime before importing a disc, use the following commands. This mode produces object files and runtime libraries only.
+
+```sh
+cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DBOOMSTICK_HOST_ONLY=ON
+cmake --build build-host --parallel 4
+```
+
+### Controls and current limits
+
+- Use an SDL game controller or the keyboard. Arrows control the D-pad. WASD and IJKL move the two sticks. Z, X, C and V correspond to A, B, X and Y. Enter is Start, Backspace is Back, and 1 and 3 are the triggers.
+- Set `RECOMP_FULLSCREEN=1` for borderless fullscreen or `RECOMP_WINDOW_SCALE=1` for a 640×480 window. SDL chooses the default audio output. The in-game settings support volume, focus, vibration, subtitle scale and controls.
+- Saves, settings and emulated disk images use the SDL preference directory for `xboxrecomp/Boomstick` under `~/Library/Application Support` on macOS. Set `RECOMP_SAVE_DIR` to choose a different writable directory.
+- Movies are skipped. The Windows launcher, Direct3D enhancements, frame interpolation, custom costumes, bonus art, museum, map overlay, cheat magazine and teleport tools are unavailable. Achievements and Survival rewards use native dialogs.
+- The platform entry points and storage backends are in `src/host/windows` and `src/host/sdl`. Shared Xbox startup stays in `src/main.c`. The SDL host's optional feature stubs are in `src/host/sdl/optional.c`.
+
+### Linux build path
+
+The same Python setup command selects the SDL backend on Linux with a C11/C++17 compiler, SDL2 development headers and OpenSSL development headers. The expected output is `build-native/evil_dead_recomp`. Linux verification is pending.
+
 ## Windows player download
 
 1. Extract the complete **EvilDead-Boomstick-Windows-x64.zip** into a new writable folder such as `C:\Games\Evil Dead`. Allow at least 6 GB free for the installation.

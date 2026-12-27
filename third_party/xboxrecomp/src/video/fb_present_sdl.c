@@ -46,6 +46,7 @@
 #include <time.h>
 
 #include "video_player.h"
+#include "platform/recomp_exit_hook.h"
 #include "keyboard_sdl.h"     /* src/input: keys into the pad stand-in */
 #include "xinput_xbox.h"
 
@@ -212,7 +213,30 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
 
 static int (*s_guest_main)(void);
 static volatile int s_guest_rc;
-static Uint32 s_guest_done_event;
+static Uint32 s_guest_done_event, s_call_event;
+
+struct window_call {
+    void (*callback)(void *);
+    void *context;
+    SDL_sem *done;
+};
+
+int xbox_HostWindowCall(void (*callback)(void *), void *context)
+{
+    if (!__atomic_load_n(&s_running, __ATOMIC_ACQUIRE))
+        return 0;
+    struct window_call call = {callback, context, SDL_CreateSemaphore(0)};
+    if (!call.done)
+        return 0;
+    SDL_Event ev = {0};
+    ev.type = s_call_event;
+    ev.user.data1 = &call;
+    int queued = SDL_PushEvent(&ev) > 0;
+    if (queued)
+        SDL_SemWait(call.done);
+    SDL_DestroySemaphore(call.done);
+    return queued;
+}
 
 static void *guest_thread(void *arg)
 {
@@ -263,6 +287,18 @@ static int start_guest(void)
 
 /* ── The window, on the process main thread ───────────────────────────── */
 
+/* The guest requests changes. Only the process main thread touches the window. */
+static SDL_atomic_t window_mode;
+int xbox_FramebufferWindowMode(void) { return SDL_AtomicGet(&window_mode); }
+void xbox_FramebufferRequestWindowMode(int mode) { SDL_AtomicSet(&window_mode, mode != 0); }
+
+static void (*focus_listener)(int);
+
+void xbox_FramebufferSetFocusListener(void (*listener)(int))
+{
+    focus_listener = listener;
+}
+
 static int env_on(const char *name)
 {
     const char *e = getenv(name);
@@ -301,7 +337,9 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     }
     /* Honor the same fullscreen environment setting as the Windows presenter. */
     Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-    if (env_on("RECOMP_FULLSCREEN"))
+    int fullscreen = env_on("RECOMP_FULLSCREEN");
+    xbox_FramebufferRequestWindowMode(fullscreen);
+    if (fullscreen)
         window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
     win = SDL_CreateWindow(s_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -327,7 +365,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                     FB_W, FB_H, ri.name, vsync ? "on" : "off");
     }
 
-    s_guest_done_event = SDL_RegisterEvents(2);
+    s_guest_done_event = SDL_RegisterEvents(3);
     if (s_guest_done_event == (Uint32)-1) {
         fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
         SDL_DestroyRenderer(ren);
@@ -336,6 +374,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
         return guest_main();
     }
     s_frame_event = s_guest_done_event + 1;
+    s_call_event = s_guest_done_event + 2;
     s_guest_main = guest_main;
     /* This thread pumps SDL events from here on, which also updates the
      * game controllers; the input layer then only reads them. */
@@ -366,8 +405,17 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 /* Keys for the pad stand-in, and the window events that
                  * release them; it only reads the event. */
                 xbox_InputSdlEvent(&ev);
+                if (focus_listener && ev.type == SDL_WINDOWEVENT) {
+                    if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focus_listener(1);
+                    if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) focus_listener(0);
+                }
                 if (ev.type == SDL_QUIT)
                     quit = 1;
+                else if (ev.type == s_call_event) {
+                    struct window_call *call = ev.user.data1;
+                    call->callback(call->context);
+                    SDL_SemPost(call->done);
+                }
                 else if (ev.type == s_guest_done_event)
                     guest_done = 1;
                 else if (ev.type == s_frame_event)
@@ -379,6 +427,14 @@ int xbox_HostWindowMain(int (*guest_main)(void))
             } while (SDL_PollEvent(&ev));
         }
 
+        int requested = xbox_FramebufferWindowMode();
+        if (requested != fullscreen) {
+            if (SDL_SetWindowFullscreen(win, requested ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0)
+                fullscreen = requested;
+            else
+                xbox_FramebufferRequestWindowMode(fullscreen);
+            dirty = 1;
+        }
         pthread_mutex_lock(&s_lock);
         seq = s_ready_seq;
         if (seq != shown_seq) {
@@ -450,6 +506,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
      * the game controllers, so with one open SDL stays up and exit()
      * reclaims it. The main-pump flag stays set, so those threads do not
      * start calling SDL_GameControllerUpdate while SDL goes down. */
+    if (quit)
+        recomp_exit_hook_run("window");
     if (tex)
         SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
