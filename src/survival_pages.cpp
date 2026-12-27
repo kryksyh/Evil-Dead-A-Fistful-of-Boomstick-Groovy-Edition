@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "survival_pages.h"
 #include "sword_lightning.h"
 #include <algorithm>
@@ -111,22 +112,22 @@ constexpr Spell spells[]={
     {4,L"Rain of Fire"}, {10,L"Lightning"}
 };
 template<class T> T &at(unsigned address) { return *reinterpret_cast<T *>(xbox_GetMemoryOffset()+address); }
-unsigned actor() { return at<unsigned>(0x1619bdc); }
-unsigned player() { return at<unsigned>(0x1619bd8); }
+unsigned actor() { return at<unsigned>(TITLE_DATA(0x1619bdc)); }
+unsigned player() { return at<unsigned>(TITLE_DATA(0x1619bd8)); }
 int16_t &hp() { return at<int16_t>(actor()+0x110); }
 int16_t &maxHp() { return at<int16_t>(player()+0xfc); }
-float &mana() { return at<float>(0x16041c0); }
-float &maxMana() { return at<float>(0x16041c4); }
-unsigned &owned(unsigned id) { return at<unsigned>(0x1603dc0+4*id); }
-int16_t &variant(unsigned id) { return at<int16_t>(0x1603e54+16*id); }
-unsigned &weapon(unsigned slot) { return at<unsigned>(0x16040a4+4*slot); }
-unsigned &learned(unsigned id) { return at<unsigned>(0x16041e4+4*id); }
-unsigned &enabled(unsigned pool) { return at<unsigned>(0x163600+16*pool); }
-int16_t &reserve(unsigned pool) { return at<int16_t>(0x163604+16*pool); }
-int16_t &clip(unsigned pool) { return at<int16_t>(0x163606+16*pool); }
+float &mana() { return at<float>(TITLE_DATA(0x16041c0)); }
+float &maxMana() { return at<float>(TITLE_DATA(0x16041c4)); }
+unsigned &owned(unsigned id) { return at<unsigned>(TITLE_DATA(0x1603dc0)+4*id); }
+int16_t &variant(unsigned id) { return at<int16_t>(TITLE_DATA(0x1603e54)+16*id); }
+unsigned &weapon(unsigned slot) { return at<unsigned>(TITLE_DATA(0x16040a4)+4*slot); }
+unsigned &learned(unsigned id) { return at<unsigned>(TITLE_DATA(0x16041e4)+4*id); }
+unsigned &enabled(unsigned pool) { return at<unsigned>(TITLE_DATA(0x163600)+16*pool); }
+int16_t &reserve(unsigned pool) { return at<int16_t>(TITLE_DATA(0x163604)+16*pool); }
+int16_t &clip(unsigned pool) { return at<int16_t>(TITLE_DATA(0x163606)+16*pool); }
 void supply(unsigned pool,unsigned rounds,unsigned gun) {
     if (!pool) return;
-    unsigned capacity=std::min(999u,at<unsigned>(0x162aa4+80*gun));
+    unsigned capacity=std::min(999u,at<unsigned>(TITLE_DATA(0x162aa4)+80*gun));
     int total=std::min(9999,std::max(0,int(reserve(pool))+clip(pool)+int(rounds)));
     enabled(pool)=1;
     clip(pool)=int16_t(std::min(int(capacity),total));
@@ -290,7 +291,7 @@ void Book::remember() {
 void Book::restore() {
     const auto &s=initial;
     if (s.actor) {
-        if (s.player && player()==s.player && actor()==s.actor && at<unsigned>(0x16d5d0)==1) {
+        if (s.player && player()==s.player && actor()==s.actor && at<unsigned>(TITLE_DATA(0x16d5d0))==1) {
             maxHp()=s.maxHp;
             // Don't undo the death animation on the way to the results screen.
             if (hp()>0) hp()=s.hp;
@@ -302,7 +303,7 @@ void Book::restore() {
             enabled(i)=s.ammo[i].enabled; reserve(i)=s.ammo[i].spare; clip(i)=s.ammo[i].clip;
         }
         for (unsigned i=1;i<27;++i) { owned(i)=s.gear[i].enabled; variant(i)=s.gear[i].type; }
-        at<unsigned>(0x16388ac)=1;
+        at<unsigned>(TITLE_DATA(0x16388ac))=1;
     }
     *this=Book{};
 }
@@ -319,7 +320,7 @@ void Book::apply(Choice c) {
     if (page(power).limit) ++ranks[unsigned(power)];
     if (g) {
         equip(*g);
-        at<unsigned>(0x16388ac)=1;
+        at<unsigned>(TITLE_DATA(0x16388ac))=1;
         return;
     }
     const auto shotgun=owned(17)==1 ? 17u : 15u;
@@ -344,7 +345,7 @@ void Book::apply(Choice c) {
     case P::ammo: supply(1,36,shotgun); break;
     default: break; // Passive effects read their rank from this run.
     }
-    at<unsigned>(0x16388ac)=1;
+    at<unsigned>(TITLE_DATA(0x16388ac))=1;
 }
 void Book::harvest(unsigned total) {
     if (total<=harvested) return;

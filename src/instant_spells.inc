@@ -1,3 +1,5 @@
+#include "title_revision.h"
+
 /* Included by the spell interpreter. Only the pickup call passes a nonzero
  * second argument to the cast routine. The book and scripted casts retain
  * their original targeting, costs, animations and damage. */
@@ -9,7 +11,7 @@ enum { pickup_targets=32, pickup_radius=100 };
  * directly behind the vector. Normalize a scratch vector, never Ash's. */
 static unsigned pickup_enemies(uint32_t list, int sorted)
 {
-    const uint32_t player=MEM32(0x1619BDC);
+    const uint32_t player=MEM32(TITLE_DATA(0x1619BDC));
     if (!player) return 0;
     esp-=12;
     const uint32_t forward=esp;
@@ -23,7 +25,7 @@ static unsigned pickup_enemies(uint32_t list, int sorted)
     MEMF(esp)=pickup_radius;
     PUSH32(esp, forward);
     PUSH32(esp, player+0x98);
-    PUSH32(esp, 0x0009DF00u); RECOMP_ABI_CALL(0x00058220u,sub_00058220);
+    PUSH32(esp, TITLE_TEXT(0x0009DF00u)); RECOMP_ABI_CALL(TITLE_TEXT(0x00058220u),TITLE_FUNCTION(sub_00058220, sub_00058210));
     esp+=40;
     return eax;
 }
@@ -34,7 +36,7 @@ static unsigned pickup_enemies(uint32_t list, int sorted)
  * type so perks, deaths and the kill counter follow the usual path. */
 static void pickup_seismic_hit(void)
 {
-    const uint32_t player=MEM32(0x1619BDC);
+    const uint32_t player=MEM32(TITLE_DATA(0x1619BDC));
     esp-=4*pickup_targets;
     const uint32_t list=esp;
     const unsigned count=pickup_enemies(list,0);
@@ -48,11 +50,11 @@ static void pickup_seismic_hit(void)
         MEMF(point+8)=MEMF(target+0xA0);
         PUSH32(esp,0); PUSH32(esp,0);
         PUSH32(esp,point); PUSH32(esp,player+0x98);
-        PUSH32(esp,0x000A1E1Au); RECOMP_ABI_CALL(0x00034440u,sub_00034440);
+        PUSH32(esp,TITLE_TEXT(0x000A1E1Au)); RECOMP_ABI_CALL(0x00034440u,sub_00034440);
         esp+=28;
         if (eax) continue;
         PUSH32(esp,0x13); PUSH32(esp,player); PUSH32(esp,target);
-        PUSH32(esp,0x000A1FB6u); RECOMP_ABI_CALL(0x0005C930u,sub_0005C930);
+        PUSH32(esp,TITLE_TEXT(0x000A1FB6u)); RECOMP_ABI_CALL(TITLE_TEXT(0x0005C930u),TITLE_FUNCTION(sub_0005C930, sub_0005C920));
         esp+=12;
     }
     esp+=4*pickup_targets;

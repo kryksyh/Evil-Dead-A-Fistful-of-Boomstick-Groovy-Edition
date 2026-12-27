@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "scene_visibility.h"
 #include "story_progress.h"
 #include "recomp/gen/recomp_funcs.h"
@@ -23,8 +24,8 @@ static float distance_to_interval(float value, float low, float high) {
 
 SceneVisibility recomp_scene_visibility(void) {
     SceneVisibility view = {0};
-    const uint32_t map = MEM32(0x16d5e4);
-    const uint32_t native_sectors = MEM32(0x1651e80);
+    const uint32_t map = MEM32(TITLE_DATA(0x16d5e4));
+    const uint32_t native_sectors = MEM32(TITLE_DATA(0x1651e80));
     if (!map || !native_sectors || native_sectors == UINT32_MAX) return view;
 
     const uint32_t cells = MEM32(map + 0x50), table = MEM32(map + 0x48);
@@ -32,9 +33,9 @@ SceneVisibility recomp_scene_visibility(void) {
     const int columns = MEM16(map + 0x58), rows = MEM16(map + 0x5a);
     if (!cells || !table || !count || !columns || !rows) return view;
 
-    view.eye[0] = MEMF(0x1651da0);
-    view.eye[1] = MEMF(0x1651da4);
-    view.eye[2] = MEMF(0x1651da8);
+    view.eye[0] = MEMF(TITLE_DATA(0x1651da0));
+    view.eye[1] = MEMF(TITLE_DATA(0x1651da4));
+    view.eye[2] = MEMF(TITLE_DATA(0x1651da8));
     const float x = view.eye[0] / cell_size, z = view.eye[2] / cell_size;
     if (!(x >= 0 && x < columns && z >= 0 && z < rows && isfinite(view.eye[1]))) return view;
 
@@ -65,7 +66,7 @@ int recomp_nearby_scenery(const SceneVisibility *view, uint32_t record) {
     if (!(view->additional_sectors & MEM32(record + 4))) return 0;
     const uint32_t flags = MEM32(record);
     if (!(flags & 1) || (flags & 0x100) || (int16_t)MEM16(record + 0x0c) < 0) return 0;
-    const uint32_t meshes = MEM32(0x163e6b4);
+    const uint32_t meshes = MEM32(TITLE_DATA(0x163e6b4));
     if (!meshes) return 0;
     const uint32_t instance = meshes + MEM32(record + 8) * 84u;
     // Only the identity instances have mesh bounds already expressed in world space.

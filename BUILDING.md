@@ -4,9 +4,9 @@ Groovy Edition is an unofficial, AI-assisted Windows x64 recompilation of the or
 
 ## Native macOS build
 
-This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. The game runs at 640×480 in a resizable window. The app loads the original disc assets from the checkout. Keep the app in its build directory.
+This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. SDL presents the 640×480 framebuffer in a resizable window at twice that size by default. The app loads the original disc assets from the checkout. Keep the app in its build directory.
 
-**Build status.** The arm64 host compiles with Apple Clang and LLVM. The app bundle has linked using temporary guest stubs. A complete build and gameplay with the supported disc are still unverified. Linux uses the same SDL sources and has not been built yet.
+**Build status.** The German Xbox executable translated and linked into a native arm64 app using LLVM. The translator emitted two fallback call stubs and 12 unimplemented instruction sites. Gameplay remains unverified. The U.S. translation and Linux build have not been verified on this branch.
 
 ### Prepare a Mac
 
@@ -19,7 +19,14 @@ python3.13 -m venv .venv
 
 ### Import and build
 
-Use your own [supported disc](#supported-disc). The first command reads only the executable from the ISO and reports its SHA-256. It also accepts an XISO, extracted directory or `Default.xbe`. A different executable requires separate translation metadata and edits.
+Use your own original Xbox disc with title ID `5451000B`. Native setup recognizes these exact SHA-256 digests of `Default.xbe`.
+
+| Xbox release | Required files | Executable SHA-256 |
+| --- | ---: | --- |
+| [U.S.](recomp/disc.json) | 891 | `b55bfe4b13db7d90264b92761248e461e2496ea0cf5c2b7f7bc717295365f889` |
+| [Germany](recomp/germany.json) | 889 | `f3aad3506b2a7ed0866aab62b8ffa1bafb353cd8354e5d6c40441923663110da` |
+
+The first command reads only the executable from an ISO, XISO, extracted directory or `Default.xbe`. The build needs the complete disc. Other PAL releases and localized copies may have different executables. Use a separate checkout for each revision.
 
 ```sh
 .venv/bin/python tools/release/setup_game.py --identify-xbe "/path/to/Boomstick.iso"
@@ -27,7 +34,9 @@ Use your own [supported disc](#supported-disc). The first command reads only the
 open build-native/Boomstick.app
 ```
 
-Setup verifies all 891 files while staging a private copy under `game/`. It generates the translated sources in `src/recomp/gen/` and builds the app. Both directories are ignored by Git. Rerun setup without a disc argument to reuse the installed files. After source-only changes, rebuild with `cmake --build build-native --parallel 4`. For console logs, launch `build-native/Boomstick.app/Contents/MacOS/Boomstick` from Terminal. The executable accepts an optional path to a prepared checkout.
+Setup verifies every required file while staging a private copy under `game/`. The German disc shares 888 files with the U.S. disc and omits the two making-of videos. Setup generates the translated sources in `src/recomp/gen/` and builds the app. Both directories are ignored by Git. Rerun setup without a disc argument to reuse the installed files. After source-only changes, rebuild with `cmake --build build-native --parallel 4`. For console logs, launch `build-native/Boomstick.app/Contents/MacOS/Boomstick` from Terminal. The executable accepts an optional path to a prepared checkout of the same Xbox revision.
+
+For the German build, [the revision adapter](tools/release/germany.py) adjusts function metadata, patch locations and references in the handwritten edits. It leaves the disc executable unchanged. [The host bindings](src/title_revision.h) relocate static addresses in the C and C++ hooks. The build checks both original and patched translations against revision-specific hashes. Use `--record` only with the U.S. sources.
 
 To compile the host and runtime before importing a disc, use the following commands. This mode produces object files and runtime libraries only.
 
@@ -104,7 +113,7 @@ These instructions work with a Git checkout or the source ZIP.
 
 ### Supported disc
 
-The supported Xbox title ID is `5451000B`. The SHA-256 of `Default.xbe` is `b55bfe4b13db7d90264b92761248e461e2496ea0cf5c2b7f7bc717295365f889`. Setup checks all 891 original files against [the input manifest](recomp/disc.json). Use the complete, unmodified disc revision. Offline setup prepares all 26 Xbox movie variants locally, including the scene after Payne and the ending. Start or B skips the current movie. A also skips the logos and attract video. The Windows launcher accepts XDVDFS images with or without a video partition. Developer Setup.cmd expects an extracted folder. No original disc image or extracted game directory comes with the kit.
+The Windows release supports the U.S. disc with Xbox title ID `5451000B`. The SHA-256 of `Default.xbe` is `b55bfe4b13db7d90264b92761248e461e2496ea0cf5c2b7f7bc717295365f889`. Setup checks all 891 original files against [the input manifest](recomp/disc.json). Use the complete, unmodified disc revision. Offline setup prepares all 26 Xbox movie variants locally, including the scene after Payne and the ending. Start or B skips the current movie. A also skips the logos and attract video. The Windows launcher accepts XDVDFS images with or without a video partition. Developer Setup.cmd expects an extracted folder. No original disc image or extracted game directory comes with the kit.
 
 ### Progress and updates
 

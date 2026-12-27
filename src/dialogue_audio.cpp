@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "dialogue_audio.h"
 #include "apu/apu.h"
 #include "ash_voice.h"
@@ -182,7 +183,7 @@ extern "C" void dialogue_audio_begin_cue(uint32_t ptr) {
     std::string name(p, n);
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return c >= 'a' && c <= 'z' ? c - 32 : c; });
-    const auto map = ram<uint32_t>(0x163c6dc);
+    const auto map = ram<uint32_t>(TITLE_DATA(0x163c6dc));
     if (map >= 13)
         return;
     if (map + 1 != bank)
@@ -214,7 +215,7 @@ void dialogue_audio_tick(bool active, bool paused) {
         return;
     }
     const uint64_t now = xbox_HostNowNs();
-    const auto state = ram<uint32_t>(0x1609e20);
+    const auto state = ram<uint32_t>(TITLE_DATA(0x1609e20));
     if (paused) {
         if (!pauseAt) {
             pauseAt = now;
@@ -232,7 +233,7 @@ void dialogue_audio_tick(bool active, bool paused) {
     uint32_t k = wanted.load(std::memory_order_relaxed);
     if (!k || state == 4 || played || heard.load(std::memory_order_acquire) || now - start < 280000000ull)
         return;
-    const float fx = std::min(1.f, ram<uint8_t>(0x163c6f8) / 254.f);
+    const float fx = std::min(1.f, ram<uint8_t>(TITLE_DATA(0x163c6f8)) / 254.f);
     if (fx <= 0)
         return;
     Take t = takes.at(k);

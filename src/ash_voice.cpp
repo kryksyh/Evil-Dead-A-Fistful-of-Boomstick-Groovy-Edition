@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "host/strings.h"
 #include "ash_voice.h"
 #include "sound_event.h"
@@ -67,7 +68,7 @@ unsigned lakeFootstep(const char *bank, uint32_t hash) {
     bool player = hash == eventHash("ASH_WALK_CONC") || hash == eventHash("ASH_RUN_CONC");
     if (!player && hash != eventHash("AI_WALK_CONC") && hash != eventHash("AI_RUN_CONC"))
         return 0;
-    uint32_t actor = player ? word(0x1619bdc) : recomp_jason_actor();
+    uint32_t actor = player ? word(TITLE_DATA(0x1619bdc)) : recomp_jason_actor();
     if (!actor) return 0;
     float x = *guest<float>(actor+0x98)-700.f;
     float y = *guest<float>(actor+0x9c)-52.f;
@@ -100,7 +101,7 @@ bool voicedEvent(uint32_t channel) {
     uint32_t voice = word(channel + 0x28);
     if (!voice) return false;
     uint32_t instance = word(voice + 0xa4);
-    constexpr uint32_t pool = 0x13cec20, stride = 0x198;
+    constexpr uint32_t pool = TITLE_DATA(0x13cec20), stride = 0x198;
     if (instance - pool >= 256 * stride || (instance - pool) % stride || !word(instance))
         return false;
     uint32_t event = word(instance + 8);

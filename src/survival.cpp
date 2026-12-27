@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "survival.h"
 #include "survival_music.h"
 #include "sound_event.h"
@@ -139,11 +140,11 @@ bool recordBest() {
     return true;
 }
 Locator &loc(unsigned i) {
-    return ram<Locator>(ram<unsigned>(ram<unsigned>(0x16d5e4)+0x44)+32*i);
+    return ram<Locator>(ram<unsigned>(ram<unsigned>(TITLE_DATA(0x16d5e4))+0x44)+32*i);
 }
 void findMarkers() {
     const Stage &stage=stages[run.stage];
-    const unsigned count=ram<unsigned>(ram<unsigned>(0x16d5e4)+0x18);
+    const unsigned count=ram<unsigned>(ram<unsigned>(TITLE_DATA(0x16d5e4))+0x18);
     run.markers=0;
     const auto &arena=survival::arena(run.stage);
     Point start{};
@@ -205,8 +206,8 @@ unsigned waveMarkers(unsigned player, Word (&ids)[survival::maxEnemies]) {
 // buffers. Only the first pass goes through the loader's tag resolver.
 // Subsequent waves already have indices and recycle the same actor slots.
 struct Script {
-    Word *states=&ram<Word>(ram<unsigned>(0x161ae04));
-    Word *words=&ram<Word>(ram<unsigned>(0x161ae08));
+    Word *states=&ram<Word>(ram<unsigned>(TITLE_DATA(0x161ae04)));
+    Word *words=&ram<Word>(ram<unsigned>(TITLE_DATA(0x161ae08)));
     Word pos=0;
     void mark() { *states++=pos; }
     void emit(std::initializer_list<Word> op) { for (Word v:op) words[pos++]=v; }
@@ -259,8 +260,8 @@ struct Enemy {
 };
 Enemy enemy(unsigned slot,Word hp) {
     const Word model=waveModel(slot);
-    const unsigned table=ram<unsigned>(0x161d984);
-    if (!table || model>=ram<unsigned>(0x161db20)) return {3,0,hp};
+    const unsigned table=ram<unsigned>(TITLE_DATA(0x161d984));
+    if (!table || model>=ram<unsigned>(TITLE_DATA(0x161db20))) return {3,0,hp};
     const unsigned row=table+120u*model;
     const unsigned key=ram<unsigned>(row+0x1c);
     const Word kind=ram<uint8_t>(row+0x21);
@@ -312,7 +313,7 @@ void positionSpecials(Word *ids,const Enemy *group,unsigned player) {
 Word buildWave(bool initial) {
     Script s;
     Word ids[survival::maxEnemies]{};
-    const unsigned player=initial ? 0 : ram<unsigned>(0x1619bdc);
+    const unsigned player=initial ? 0 : ram<unsigned>(TITLE_DATA(0x1619bdc));
     run.size=waveMarkers(player,ids);
     // Ramp up the crowd first, then taper the extra health per wave.
     const unsigned level=run.wave-1;
@@ -348,14 +349,14 @@ Word buildWave(bool initial) {
     s.mark();
     for (Word i=1;i<=run.size;++i) s.emit({0x800d,i});
     s.mark(); s.emit({0x8005,0xffff}); s.mark();
-    ram<Word>(0x165a09c)=0;
-    ram<Word>(0x165a178)=Word(run.size);
+    ram<Word>(TITLE_DATA(0x165a09c))=0;
+    ram<Word>(TITLE_DATA(0x165a178))=Word(run.size);
     return s.pos;
 }
 void sampleKills() {
     // A native respawn can decrement the unsigned Arcade count. Never
     // mistake a wrapped counter for a completed wave.
-    const Word kills=ram<Word>(0x165a09c);
+    const Word kills=ram<Word>(TITLE_DATA(0x165a09c));
     if (kills<=run.size) run.kills=run.completed+kills;
 }
 }
@@ -409,7 +410,7 @@ extern "C" int survival_hold() {
 // after collection or its normal fade. Time only these drops by the run
 // clock, so quick references, level-ups and frame rate cannot age them.
 namespace {
-constexpr unsigned pickupBase=0x1620e24, pickupStride=0x104;
+constexpr unsigned pickupBase=TITLE_DATA(0x1620e24), pickupStride=0x104;
 unsigned scrollOpacity(double remainingTicks) {
     return unsigned(std::min(1.,std::max(0.,remainingTicks/30.))*256.+.5);
 }
@@ -419,7 +420,7 @@ void advanceScrolls(float step) {
     // (and goes negative), not 30 Hz ticks. Smooth the conversion to a
     // second and only brighten a fading fist when the spell refreshes.
     drops.updateStep+=drops.updateStep ? (step-drops.updateStep)/16. : step;
-    const int32_t left=ram<int32_t>(0x16042a4);
+    const int32_t left=ram<int32_t>(TITLE_DATA(0x16042a4));
     if (left<=0) drops.strengthAlpha=0;
     else if (left!=drops.strengthFrames) {
         const unsigned alpha=scrollOpacity(left*drops.updateStep);
@@ -429,7 +430,7 @@ void advanceScrolls(float step) {
 }
 bool canDrop() {
     return (drops.arcade || (inPlay() && run.markers && !reading.load())) &&
-           (ram<unsigned>(0x165a08c)&1) && !ram<unsigned>(0x165a040);
+           (ram<unsigned>(TITLE_DATA(0x165a08c))&1) && !ram<unsigned>(TITLE_DATA(0x165a040));
 }
 }
 extern "C" void survival_arcade_tick(float step,int enabled) {
@@ -439,12 +440,12 @@ extern "C" void survival_arcade_tick(float step,int enabled) {
         return;
     }
     drops.arcade=true;
-    if (step>0 && step<=8.f && !ram<unsigned>(0x1628158) && !ram<unsigned>(0x165a040))
+    if (step>0 && step<=8.f && !ram<unsigned>(TITLE_DATA(0x1628158)) && !ram<unsigned>(TITLE_DATA(0x165a040)))
         advanceScrolls(step);
 }
 extern "C" void survival_scored_kill(uint32_t enemy) {
-    if (!canDrop() || !enemy || enemy==ram<unsigned>(0x1619bdc)) return;
-    const unsigned killed=ram<Word>(0x165a09c);
+    if (!canDrop() || !enemy || enemy==ram<unsigned>(TITLE_DATA(0x1619bdc))) return;
+    const unsigned killed=ram<Word>(TITLE_DATA(0x165a09c));
     if (!drops.arcade && (!killed || killed>run.size)) return;
     const unsigned total=drops.arcade ? ++drops.arcadeKills : run.completed+killed;
     if (total<drops.nextDrop || drops.queued.item) return;
@@ -468,7 +469,7 @@ extern "C" void survival_scored_kill(uint32_t enemy) {
 }
 extern "C" int survival_take_drop(SurvivalDrop *out) {
     if (!out || !drops.queued.item || !canDrop()) return 0;
-    if (ram<Word>(0x1620e20)>=100) return 0;
+    if (ram<Word>(TITLE_DATA(0x1620e20))>=100) return 0;
     *out=drops.queued;
     drops.queued={};
     return 1;
@@ -518,12 +519,12 @@ extern "C" int survival_block_health() {
 }
 static bool triggerHappy() {
     if (!inPlay() || !run.book.rank(survival::Power::trigger)) return false;
-    unsigned gun=ram<unsigned>(0x16040a4);
+    unsigned gun=ram<unsigned>(TITLE_DATA(0x16040a4));
     return gun==15 || gun==17;
 }
 extern "C" float survival_fire_step(uint32_t actor,float step) {
     if ((!inPlay() && !drops.arcade && !(recomp_debug_cheats()&CHEAT_SPEED)) ||
-        !actor || ram<unsigned>(0x1619bdc)!=actor) return step;
+        !actor || ram<unsigned>(TITLE_DATA(0x1619bdc))!=actor) return step;
     const unsigned action=ram<unsigned>(actor+8);
     // Match the footfall cadence to the stride without speeding up attacks.
     if (action>=1 && action<=5) return step*survival_move_scale();
@@ -537,8 +538,8 @@ extern "C" float survival_fire_step(uint32_t actor,float step) {
 }
 extern "C" void survival_extra_shell(unsigned pool) {
     if (survival_free_ammo() || !triggerHappy() || pool<1 || pool>3) return;
-    auto &spare=ram<int16_t>(0x163604+16*pool);
-    auto &clip=ram<int16_t>(0x163606+16*pool);
+    auto &spare=ram<int16_t>(TITLE_DATA(0x163604)+16*pool);
+    auto &clip=ram<int16_t>(TITLE_DATA(0x163606)+16*pool);
     if (spare>0) --spare;
     else if (clip>0) --clip;
 }
@@ -640,15 +641,15 @@ extern "C" void survival_map() {
     run.phase=Phase::loading;
     survival_music_start(run.book.rng);
     const auto file=stages[run.stage].file;
-    snprintf(&ram<char>(0x163e520),128,"MAPS\\%s.XMF",file);
-    snprintf(&ram<char>(0x163e5a0),128,"MAPS\\%s.BIN",file);
-    strcpy(&ram<char>(0x163e620),"MAPS\\NAI\\ARCMAP1\\ARC1_1.NAI");
+    snprintf(&ram<char>(TITLE_DATA(0x163e520)),128,"MAPS\\%s.XMF",file);
+    snprintf(&ram<char>(TITLE_DATA(0x163e5a0)),128,"MAPS\\%s.BIN",file);
+    strcpy(&ram<char>(TITLE_DATA(0x163e620)),"MAPS\\NAI\\ARCMAP1\\ARC1_1.NAI");
 }
 extern "C" Word survival_mission() {
-    if (survival::prepareArena(run.stage,ram<unsigned>(0x16d5e4))) findMarkers();
+    if (survival::prepareArena(run.stage,ram<unsigned>(TITLE_DATA(0x16d5e4)))) findMarkers();
     else fprintf(stderr,"[SURVIVAL] Invalid arena geometry on stage %u\n",run.stage);
-    ram<unsigned>(0x161ae18)=stages[run.stage].start;
-    ram<Word>(ram<unsigned>(0x161ae00)+0x28)=4;
+    ram<unsigned>(TITLE_DATA(0x161ae18))=stages[run.stage].start;
+    ram<Word>(ram<unsigned>(TITLE_DATA(0x161ae00))+0x28)=4;
     run.phase=Phase::playing;
     return buildWave(true);
 }
@@ -659,7 +660,7 @@ extern "C" void survival_advance(uint32_t context) {
     if (state==2) {
         run.completed+=run.size;
         run.kills=run.completed;
-        ram<Word>(0x165a09c)=0;
+        ram<Word>(TITLE_DATA(0x165a09c))=0;
         run.book.harvest(run.kills);
         updateGoals();
         std::lock_guard<std::mutex> lock(bookLock);
@@ -669,8 +670,8 @@ extern "C" void survival_advance(uint32_t context) {
         // The native allocator searches from the last slot it used. Start
         // back at the front so freed actors and their render data get
         // reused instead of touching all 140 slots. Slot zero is Ash.
-        ram<Word>(0x16dc50)=1;
-        ram<Word>(0x161ae14)=buildWave(false);
+        ram<Word>(TITLE_DATA(0x16dc50))=1;
+        ram<Word>(TITLE_DATA(0x161ae14))=buildWave(false);
         state=0; // native increment resumes at spawn, skipping the starter kit
     }
 }
@@ -680,12 +681,12 @@ extern "C" int survival_damage(int damage) {
     return run.book.defend(std::min(32767,damage+(damage*bonus+99)/100));
 }
 extern "C" void survival_tick(float step,int assisted) {
-    if (!inPlay() || reading.load() || ram<unsigned>(0x165a040) || ram<unsigned>(0x16d5d0)!=1 ||
-        ram<unsigned>(0x1628158) || ram<unsigned>(0x1609e20) || ram<unsigned>(0x163d21c) ||
-        ram<unsigned>(0x163d210) || ram<unsigned>(0x163d388)) return;
+    if (!inPlay() || reading.load() || ram<unsigned>(TITLE_DATA(0x165a040)) || ram<unsigned>(TITLE_DATA(0x16d5d0))!=1 ||
+        ram<unsigned>(TITLE_DATA(0x1628158)) || ram<unsigned>(TITLE_DATA(0x1609e20)) || ram<unsigned>(TITLE_DATA(0x163d21c)) ||
+        ram<unsigned>(TITLE_DATA(0x163d210)) || ram<unsigned>(TITLE_DATA(0x163d388))) return;
     if (!run.markers) {
         // Missing locators must not turn an empty map into a timed medal.
-        ram<unsigned>(0x165a040)=1;
+        ram<unsigned>(TITLE_DATA(0x165a040))=1;
         return;
     }
     if (cheat_gameplay(recomp_debug_cheats())) survival_mark_cheats();

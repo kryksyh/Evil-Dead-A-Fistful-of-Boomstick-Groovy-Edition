@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "ash_sword.h"
 #include "sword_lightning.h"
 #include "game_audio_options.h"
@@ -50,11 +51,11 @@ bool near(const std::array<float, 3> &a, const std::array<float, 3> &b) {
 }
 } // namespace
 
-bool lightning::equipped() { return word(0x16040a4)==10; }
+bool lightning::equipped() { return word(TITLE_DATA(0x16040a4))==10; }
 const lightning::Effects &lightning::current() { return electricity; }
 
 extern "C" void recomp_sword_impact(uint32_t target,uint32_t attack) {
-  if (!target || !lightning::swordHit(word(0x16040a4),attack) || story_museum_active()) return;
+  if (!target || !lightning::swordHit(word(TITLE_DATA(0x16040a4)),attack) || story_museum_active()) return;
   // Keep only the contact position. A lethal hit can free the actor this frame.
   const float *p=guest<float>(target+0x98);
   auto &spark=electricity.sparks[electricity.next++ % electricity.sparks.size()];
@@ -80,7 +81,7 @@ extern "C" void recomp_collect_sword_hands(uint32_t scene) {
   }
   swordMatrices.clear();
   for (unsigned pass = 0; pass < 3; ++pass) {
-    uint32_t base = word(0x13cb468 + 4 * pass);
+    uint32_t base = word(TITLE_DATA(0x13cb468) + 4 * pass);
     uint32_t first = word(scene + 0xac + 4 * pass),
              count = word(scene + 0xc0 + 4 * pass);
     for (uint32_t i = 0; i < count; ++i) {
@@ -184,7 +185,7 @@ bool readyVoice() {
 } // namespace
 
 extern "C" int recomp_sword_equipped(void) {
-  uint32_t weapon = word(0x16040a8);
+  uint32_t weapon = word(TITLE_DATA(0x16040a8));
   return recomp_debug_medieval_ash() && weapon >= 4 && weapon <= 7;
 }
 extern "C" int recomp_sword_quiet_motor(void) {
@@ -201,7 +202,7 @@ extern "C" int recomp_sword_quiet_motor(void) {
 
 extern "C" int recomp_sword_sound(uint32_t bank, uint32_t event,
                                   uint32_t position) {
-  uint32_t actor = word(0x1619bdc);
+  uint32_t actor = word(TITLE_DATA(0x1619bdc));
   const bool tour = story_museum_active();
   if (!actor || (!tour && !recomp_debug_medieval_ash()) || event >= word(bank + 28))
     return 0;
@@ -236,7 +237,7 @@ extern "C" int recomp_sword_sound(uint32_t bank, uint32_t event,
     // Matched to the loudest 400 ms of the retail light and charged saw
     // attacks in the stereo game mix at full effects volume.
     constexpr float slashGain = .156f;
-    voice->volume = slashGain * std::min(1.f, *guest<uint8_t>(0x163c6f8) / 254.f);
+    voice->volume = slashGain * std::min(1.f, *guest<uint8_t>(TITLE_DATA(0x163c6f8)) / 254.f);
     apu_mixer_set_position(slashVoice, 0);
     apu_mixer_play(slashVoice, 0);
     if (trace)

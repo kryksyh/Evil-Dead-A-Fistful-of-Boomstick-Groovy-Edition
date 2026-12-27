@@ -1,4 +1,5 @@
 /* Xbox title 5451000B. Host startup lives under host/{windows,sdl}. */
+#include "title_revision.h"
 #include "host/host.h"
 #include "host/strings.h"
 #include "debug_menu.h"
@@ -27,7 +28,7 @@ extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 
 /* ── XBE Constants ─────────────────────────────────────────── */
 
-#define BOOMSTICK_ENTRY_POINT   0x000B3732  /* XBE entry point VA */
+#define BOOMSTICK_ENTRY_POINT   TITLE_TEXT(0x000B3732)  /* XBE entry point VA */
 #define BOOMSTICK_XBE_PATH      "game/Default.xbe"
 #define BOOMSTICK_DIR            "game"
 

@@ -33,16 +33,16 @@ def pick():
     return Path(result)
 
 
-def verify_disc(source):
+def verify_disc(source, manifest=MANIFEST):
     def check(name):
         path = source / name
         if not path.is_file():
             raise ValueError(f"Missing {name}. Select the extracted disc folder that contains Default.xbe.")
         with path.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != MANIFEST[name]:
+            if hashlib.file_digest(f, "sha256").hexdigest() != manifest[name]:
                 raise ValueError(f"Unsupported or modified disc file: {name}. Check README.md for the supported version.")
     check("Default.xbe")
-    for name in MANIFEST:
+    for name in manifest:
         if name != "Default.xbe":
             check(name)
 
@@ -94,10 +94,16 @@ def prepare(run=run):
     run("release/media.py")
 
 
-def identify_xbe(source):
+def extracted_folder(source):
+    if not (source / "Default.xbe").is_file() and (source / "game/Default.xbe").is_file():
+        return source / "game"
+    return source
+
+
+def xbe_digest(source):
     """Read just the executable, without extracting or modifying the image."""
     if source.is_dir():
-        source = source / "Default.xbe"
+        source = extracted_folder(source) / "Default.xbe"
     if source.name.lower() == "default.xbe":
         with source.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -115,10 +121,28 @@ def identify_xbe(source):
             offset, size = location
             stream.seek(offset)
             actual = hashlib.sha256(stream.read(size)).hexdigest()
+    return actual
+
+
+def native_manifest(actual):
+    if actual == MANIFEST["Default.xbe"]:
+        return MANIFEST
+    if os.name == "posix":
+        if __package__:
+            from . import germany
+        else:
+            import germany
+        if actual == germany.REVISION["xbe"]:
+            return germany.disc_manifest(MANIFEST)
+    raise ValueError("Unsupported Xbox executable for this host. See BUILDING.md for supported releases.")
+
+
+def identify_xbe(source):
+    actual = xbe_digest(source)
     print(f"Default.xbe SHA-256: {actual}")
-    if actual != MANIFEST["Default.xbe"]:
-        raise ValueError("This executable does not match the U.S. release targeted by the translation edits.")
-    print("Executable matches. Full setup also checks the rest of the disc.")
+    manifest = native_manifest(actual)
+    edition = "U.S." if actual == MANIFEST["Default.xbe"] else "Germany"
+    print(f"Matched {edition} Xbox release. Full setup checks {len(manifest)} files.")
 
 
 def install_native(source):
@@ -129,17 +153,18 @@ def install_native(source):
     if GAME.exists():
         if source and source.resolve() != GAME.resolve():
             raise ValueError("game/ already exists. Omit the path to reuse it, or use a clean checkout.")
-        verify_disc(GAME)
+        verify_disc(GAME, native_manifest(xbe_digest(GAME)))
         return
     if not source:
-        raise ValueError("Supply a U.S. Xbox ISO, XISO or extracted disc folder.")
+        raise ValueError("Supply a supported Xbox ISO, XISO or extracted disc folder.")
     sys.path.insert(0, str(ROOT / "launcher"))
     from disc import DiscError, import_game
-    print(f"Importing and verifying {len(MANIFEST)} disc files ...", flush=True)
+    manifest = native_manifest(xbe_digest(source))
+    print(f"Importing and verifying {len(manifest)} disc files ...", flush=True)
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         stage = Path(tmp) / "game"
         try:
-            import_game(source, stage, MANIFEST, lambda *_: None, lambda: None)
+            import_game(source, stage, manifest, lambda *_: None, lambda: None)
         except DiscError as error:
             raise ValueError(str(error)) from error
         stage.rename(GAME)
@@ -183,7 +208,8 @@ def main():
         identify_xbe(args.disc or GAME)
         return
     if args.verify_disc:
-        verify_disc(args.disc or GAME)
+        folder = extracted_folder(args.disc or GAME)
+        verify_disc(folder, native_manifest(xbe_digest(folder)))
         print("Disc verification passed.")
         return
     if os.name == "posix":

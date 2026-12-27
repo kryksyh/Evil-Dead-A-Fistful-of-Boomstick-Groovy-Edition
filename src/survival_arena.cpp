@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "survival_arena.h"
 #include "survival.h"
 #include <algorithm>
@@ -231,9 +232,9 @@ void ringRoutes(unsigned *map) {
     };
     // The BIN block holds only one point. Use the unused tail of the
     // Survival mission allocation, which lives as long as the level.
-    const unsigned script=*at<unsigned>(0x161ae08);
+    const unsigned script=*at<unsigned>(TITLE_DATA(0x161ae08));
     if (map[9]!=1 || !script || (script&3) ||
-        *at<Word>(0x161ade8)<routeOffsetWords+sizeof(NavPoint)*std::size(ring)/sizeof(Word)) return;
+        *at<Word>(TITLE_DATA(0x161ade8))<routeOffsetWords+sizeof(NavPoint)*std::size(ring)/sizeof(Word)) return;
     map[25]=script+routeOffsetWords*sizeof(Word);
     map[9]=unsigned(std::size(ring));
     setRoutes(map,map[9],ring);

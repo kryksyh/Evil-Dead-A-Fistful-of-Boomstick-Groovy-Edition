@@ -1,3 +1,5 @@
+#include "title_revision.h"
+
 /* Cosmetic state for the level's dismemberment effect. The game simulates
  * one flying limb. At impact it frees that slot and emits two small gibs.
  * Keep only render data here, never an enemy or a pointer into an actor. */
@@ -62,20 +64,20 @@ static void settle_limb(float m[16], const float a[3], const float b[3], float f
 
 static void land_limb(uint32_t probes, float floor_y)
 {
-    const uint32_t model=MEM32(0x16048B8), skin=MEM32(0x16048BC);
-    const uint32_t materials=MEM32(0x1645654);
+    const uint32_t model=MEM32(TITLE_DATA(0x16048B8)), skin=MEM32(TITLE_DATA(0x16048BC));
+    const uint32_t materials=MEM32(TITLE_DATA(0x1645654));
     if (!model || !skin || !materials || !isfinite(floor_y)) return;
     LandedLimb *limb=&landed_limbs[landed_cursor];
     landed_cursor=(landed_cursor+1)%landed_capacity;
     limb->remaining=landed_ticks;
     limb->model=model;
-    limb->part=MEM8(0x16048B0);
-    limb->frame=MEM16(0x16048AE);
-    limb->bone=MEM16(0x16048AC);
+    limb->part=MEM8(TITLE_DATA(0x16048B0));
+    limb->frame=MEM16(TITLE_DATA(0x16048AE));
+    limb->bone=MEM16(TITLE_DATA(0x16048AC));
     limb->material=MEM8(materials+4*MEM16(skin+0x20)+1);
     for (unsigned i=0; i<4; ++i) limb->textures[i]=MEM16(skin+0x24+4*i);
-    memcpy(limb->matrix, (const void *)XBOX_PTR(0x1604820), sizeof(limb->matrix));
-    memcpy(limb->end, (const void *)XBOX_PTR(0x16048C0), sizeof(limb->end));
+    memcpy(limb->matrix, (const void *)XBOX_PTR(TITLE_DATA(0x1604820)), sizeof(limb->matrix));
+    memcpy(limb->end, (const void *)XBOX_PTR(TITLE_DATA(0x16048C0)), sizeof(limb->end));
     float points[6];
     memcpy(points, (const void *)XBOX_PTR(probes), sizeof(points));
     settle_limb(limb->matrix, points, points+3, floor_y);
@@ -92,7 +94,7 @@ static void landed_transform(const LandedLimb *limb, uint32_t matrix, uint32_t e
 static void landed_draw_args(const LandedLimb *limb, uint32_t args, uint32_t matrix)
 {
     MEM32(args)=matrix;
-    MEM32(args+4)=0x163E6C4;
+    MEM32(args+4)=TITLE_DATA(0x163E6C4);
     memcpy((void *)XBOX_PTR(args+8), limb->textures, sizeof(limb->textures));
     MEM16(args+0x1C)=MEM16(args+0x1E)=limb->frame;
     MEM16(args+0x20)=limb->bone;

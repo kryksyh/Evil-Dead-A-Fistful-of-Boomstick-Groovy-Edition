@@ -1,6 +1,6 @@
 # Evil Dead A Fistful of Boomstick: Groovy Edition
 
-**Native macOS port in progress.** See the [Apple Silicon build instructions and limitations](BUILDING.md#native-macos-build). The SDL host compiles. A full game build still requires the supported U.S. Xbox disc. The Windows instructions below describe the upstream release.
+**Experimental Apple Silicon port.** The [macOS build](BUILDING.md#native-macos-build) accepts the U.S. and German Xbox revisions listed in the build guide. The German disc has produced a native arm64 app. Gameplay remains unverified. The Windows instructions below describe the upstream release.
 
 I started this project because I wanted to play A Fistful of Boomstick on PC and have it feel as good as it possibly could.
 
@@ -22,7 +22,7 @@ The original campaign, Arcade challenges, and everything that made Boomstick so 
 # Ashley Williams (from Army of Darkness Volume 3) also appears and has her own voice! The voice is temporary and there's a toggle in the launcher settings to use the temporary voice or Ash's voice. The VA I have for her hasn't been able to record her lines so we still have the temporary lines as an option for people!
 The Evil Dead Launcher is also being developed with support for Evil Dead: Regeneration, which is currently a work in progress.
 
-# You'll need your own copy of the original U.S. version of the Xbox game to play.
+# The Windows release requires your own copy of the original U.S. Xbox game.
 
 Grab the Windows x64 ZIP from [Releases](https://github.com/AceOveKings/Evil-Dead-A-Fistful-of-Boomstick-Groovy-Edition/releases/latest), extract the whole folder and open **Evil Dead Launcher.exe**. Pick your Xbox ISO, XISO or extracted folder containing `Default.xbe`. Once the import finishes, hit **Play Game**.
 

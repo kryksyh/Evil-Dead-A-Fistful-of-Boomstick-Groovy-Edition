@@ -1,4 +1,5 @@
 #define _CRT_RAND_S
+#include "title_revision.h"
 #include "host/strings.h"
 #include "jason_arcade.h"
 #include "lake_result.h"
@@ -191,10 +192,10 @@ static struct {
    chainsaw lunge and shoulder charge can cross a body in a single step. */
 void recomp_jason_constrain_step(uint32_t actor)
 {
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     if (!boss.owner || !player || boss.victim || (actor != player && actor != boss.owner) ||
         (int16_t)MEM16(boss.owner+0x110) <= 0 || (int16_t)MEM16(player+0x110) <= 0 ||
-        MEM32(0x165A040)) return;
+        MEM32(TITLE_DATA(0x165A040))) return;
     uint32_t other = actor == player ? boss.owner : player;
     /* Keep Jason's footprint through flinches, knockdowns and the sit-up.
        A paired grab has its own root track and bypasses this constraint. */
@@ -269,7 +270,7 @@ void recomp_jason_prepare_opening(void)
         fight_frames = 0;
         landed_hits = 0;
         /* A replay from the results UI uses the same retail arcade slot. */
-        MEM32(0x16379AC) = 0;
+        MEM32(TITLE_DATA(0x16379AC)) = 0;
     }
 }
 
@@ -278,13 +279,13 @@ void recomp_jason_advance_clock(float step)
     /* Run alongside the arcade clock, including grabs and knockdowns. The
        normal countdown is disabled here because the boss has no time limit. */
     if (lake_ending == FIRST_LIFE && recomp_jason_live_visit() &&
-        !MEM32(0x163D21C) && !MEM32(0x165A040) && step > 0.f)
+        !MEM32(TITLE_DATA(0x163D21C)) && !MEM32(TITLE_DATA(0x165A040)) && step > 0.f)
         fight_frames += step;
 }
 
 void recomp_jason_start_opening(uint32_t player)
 {
-    if (!opening_pending || !recomp_jason_arcade || player != MEM32(0x1619BDC) ||
+    if (!opening_pending || !recomp_jason_arcade || player != MEM32(TITLE_DATA(0x1619BDC)) ||
         player < 0x80000000u || player >= 0x84000000u) return;
     opening_pending = 0;
     recomp_play_lake_opening();
@@ -302,7 +303,7 @@ void recomp_jason_place_on_ice(uint32_t actor, uint32_t record)
     /* The map has already loaded the mesh and positioned this actor using
        its authored locator. Enter the standing, targetable NPC state here,
        before the retail possession timer, light, sound or material fade. */
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     recomp_jason_reset();
     boss.owner = actor;
     boss.rush_delay = 65.f;  /* let the player take control at the ice hole */
@@ -315,8 +316,8 @@ void recomp_jason_place_on_ice(uint32_t actor, uint32_t record)
     PUSH32(g_esp, player);
     PUSH32(g_esp, 3u);
     PUSH32(g_esp, record);
-    PUSH32(g_esp, 0x000659EEu);
-    RECOMP_ABI_CALL(0x0006F200u, sub_0006F200);
+    PUSH32(g_esp, TITLE_TEXT(0x000659EEu));
+    RECOMP_ABI_CALL(TITLE_TEXT(0x0006F200u), TITLE_FUNCTION(sub_0006F200, sub_0006F1F0));
     g_esp += 16;
     MEM32(actor+8) = MEM32(actor+0xC) = STALK;
     MEM16(actor+0x18) = MEM16(actor+0x1A) = 0;
@@ -380,7 +381,7 @@ static int swing_braced(void)
 int recomp_jason_resists_hit(uint32_t actor)
 {
     return recomp_jason_arcade && actor && actor == boss.owner &&
-        (int16_t)MEM16(actor+0x110) > 0 && !MEM32(0x165A040);
+        (int16_t)MEM16(actor+0x110) > 0 && !MEM32(TITLE_DATA(0x165A040));
 }
 
 static void play_reaction(unsigned clip)
@@ -418,18 +419,18 @@ static void publish_pose(uint32_t, unsigned, unsigned, float, float, int);
 static int try_revival(uint32_t actor, uint32_t player)
 {
     if (lake_ending == LAKE_WON || !player || (int16_t)MEM16(player+0x110) <= 0 ||
-        !recomp_jason_live_visit() || MEM32(0x165A09C)) return 0;
+        !recomp_jason_live_visit() || MEM32(TITLE_DATA(0x165A09C))) return 0;
 
     /* Playback blocks simulation just like the opening. A skip finishes the
        comeback. If playback fails, the hit still gives a normal victory. */
     unsigned roll;
     const LakeResult result = { (unsigned)(fight_frames / 30.), landed_hits,
-                                (const uint8_t *)XBOX_PTR(0x162952C) };
+                                (const uint8_t *)XBOX_PTR(TITLE_DATA(0x162952C)) };
     if (lake_ending == AFTER_LIGHTNING || host_random(&roll) || (roll & 3u) ||
         !recomp_play_lake_revival(&result)) {
         int returned = lake_ending == AFTER_LIGHTNING;
         lake_ending = LAKE_WON;
-        unsigned volume = MEM8(0x163C6F8);
+        unsigned volume = MEM8(TITLE_DATA(0x163C6F8));
         game_audio_lake_victory(returned, volume >= 254 ? 1.f : volume / 254.f);
         return 0;
     }
@@ -455,7 +456,7 @@ int recomp_jason_damage(uint32_t actor, uint32_t source, int damage, unsigned at
 {
     if (damage <= 0 || !recomp_jason_resists_hit(actor)) return damage;
     if (boss.revival_guard > 0.f) return 0;
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     if (source && source == player) {
         sample_ash_action(source);
         unsigned clip = boss.last_ash_clip;
@@ -521,7 +522,7 @@ void recomp_jason_impale_step(uint32_t actor)
     }
     /* Drop only this target. Restore the ordinary NPC animation flags so
        neither the paired-action handler nor its queued get-up runs again. */
-    uint32_t ash = MEM32(0x1619BD8);
+    uint32_t ash = MEM32(TITLE_DATA(0x1619BD8));
     if (ash && MEM32(ash+0x3C) == actor) MEM32(ash+0x3C) = 0;
     MEM32(actor+0x34) &= ~0xB58u;
     MEM32(actor+0xC) = SIT_UP;
@@ -530,7 +531,7 @@ void recomp_jason_impale_step(uint32_t actor)
 int recomp_jason_weapon_hit(uint32_t actor, uint32_t source, unsigned attack)
 {
     if (!recomp_jason_resists_hit(actor)) return 0;
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     if (!player || source != player || boss.revival_guard > 0.f) return 1;
     sample_ash_action(player);
     unsigned clip = boss.last_ash_clip;
@@ -596,7 +597,7 @@ static void knock_down(uint32_t player, unsigned direction)
     PUSH32(g_esp, 0u);
     PUSH32(g_esp, direction);
     PUSH32(g_esp, player);
-    PUSH32(g_esp, 0x0005ED06u);
+    PUSH32(g_esp, TITLE_TEXT(0x0005ED06u));
     RECOMP_ABI_CALL(0x0002B110u, sub_0002B110);
     g_esp += 12;
 }
@@ -613,7 +614,7 @@ static void release_victim(void)
     boss.victim = 0;
     boss.slamming = 0;
     boss.slam_shift = boss.lift = 0;
-    if (!falling && player && player == MEM32(0x1619BDC) && (int16_t)MEM16(player+0x110)>0) {
+    if (!falling && player && player == MEM32(TITLE_DATA(0x1619BDC)) && (int16_t)MEM16(player+0x110)>0) {
         knock_down(player, 1);
         /* A completed cross-body throw continues along the release tangent.
            The native movement step damps this impulse and resolves walls. */
@@ -628,12 +629,12 @@ static void release_victim(void)
 int recomp_jason_player_held(uint32_t player)
 {
     if (!recomp_jason_arcade || !boss.victim || boss.victim != player ||
-        player != MEM32(0x1619BDC))
+        player != MEM32(TITLE_DATA(0x1619BDC)))
         return 0;
     /* An interrupted swing may leave the NPC update before its attack branch. */
     if (!boss.attacking || (int16_t)MEM16(boss.owner + 0x110) <= 0 ||
         MEM32(boss.owner + 8) != swings[boss.move].clip ||
-        (int16_t)MEM16(player+0x110)<=0 || MEM32(0x165A040)) {
+        (int16_t)MEM16(player+0x110)<=0 || MEM32(TITLE_DATA(0x165A040))) {
         release_victim();
         return 0;
     }
@@ -688,7 +689,7 @@ static void spray_at_wound(uint32_t attacker, uint32_t victim)
     /* Same directional spray used by Ash's retail chainsaw impale at
        0x2D270. Its normal target is an enemy, so exclude this burst from
        the arcade blood-spilled counter when the recipient is the player. */
-    uint16_t spilled = MEM16(0x165A0A8);
+    uint16_t spilled = MEM16(TITLE_DATA(0x165A0A8));
     float x = MEMF(victim+0x98) + .9f*MEMF(attacker+0xC8);
     float y = MEMF(victim+0x9C) + 7.55f + boss.lift;
     float z = MEMF(victim+0xA0) + .9f*MEMF(attacker+0xD0);
@@ -701,16 +702,16 @@ static void spray_at_wound(uint32_t attacker, uint32_t victim)
     MEMF(g_esp+8) = z;
     PUSH32(g_esp, 0x3Bu);
     PUSH32(g_esp, 0x0002D29Du);
-    RECOMP_ABI_CALL(0x0008D5E0u, sub_0008D5E0);
+    RECOMP_ABI_CALL(TITLE_TEXT(0x0008D5E0u), TITLE_FUNCTION(sub_0008D5E0, sub_0008D5D0));
     g_esp += 28;
-    MEM16(0x165A0A8) = spilled;
+    MEM16(TITLE_DATA(0x165A0A8)) = spilled;
 }
 
 static void move_on_map(uint32_t actor)
 {
     PUSH32(g_esp, 1u);
     PUSH32(g_esp, actor);
-    PUSH32(g_esp, 0x00066207u);
+    PUSH32(g_esp, TITLE_TEXT(0x00066207u));
     RECOMP_ABI_CALL(0x00031FE0u, sub_00031FE0);
     g_esp += 8;
 }
@@ -718,7 +719,7 @@ static void move_on_map(uint32_t actor)
 static void position_victim(uint32_t actor, float fx, float fz, float dt, float before)
 {
     uint32_t player = boss.victim;
-    if (player != MEM32(0x1619BDC)) {
+    if (player != MEM32(TITLE_DATA(0x1619BDC))) {
         boss.victim = 0;
         return;
     }
@@ -857,7 +858,7 @@ static void advance_launch(uint32_t actor, unsigned state, float dt)
 
 int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
 {
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     if (!player || actor == player) return 0;
     if ((int16_t)MEM16(actor + 0x110) <= 0) {
         if (actor == boss.owner && boss.victim) release_victim();
@@ -866,14 +867,14 @@ int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
     if (actor == boss.owner && boss.victim && !boss.attacking) release_victim();
     unsigned state = MEM8(record + 0x1DE);
     if (actor == boss.owner && state != 0xff && !boss.reaction && !boss.victim &&
-        !MEM32(0x165A040)) {
+        !MEM32(TITLE_DATA(0x165A040))) {
         float height = MEMF(actor+0x9C) - boss.floor_y;
         float impulse = fmaxf(MEMF(actor+0xA8), MEMF(actor+0xD8));
         if (!boss.knockdown_grace && (height > .6f || impulse > .65f))
             start_launch(fmaxf(0.f,height), fminf(1.9f,impulse));
     }
     if (state != 3 && state != 5 && state != 0xff &&
-        !MEM32(0x165A040) && actor==boss.owner && (boss.reaction || boss.revival_guard > 0.f || swing_braced())) {
+        !MEM32(TITLE_DATA(0x165A040)) && actor==boss.owner && (boss.reaction || boss.revival_guard > 0.f || swing_braced())) {
         /* Some weapon scripts request a reaction before posting their damage.
            The committed swing keeps its target, playback phase and contact. */
         MEM8(record+0x1DE) = 3;
@@ -894,7 +895,7 @@ int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
         boss.owner = actor;
         boss.floor_y = MEMF(actor+0x9C);
     }
-    float dt = fminf(3.0f, fmaxf(0.0f, MEMF(0x1628150)));
+    float dt = fminf(3.0f, fmaxf(0.0f, MEMF(TITLE_DATA(0x1628150))));
     sample_ash_action(player);
     boss.grab_delay = fmaxf(0.f,boss.grab_delay-dt);
     boss.rush_delay = fmaxf(0.f,boss.rush_delay-dt);
@@ -952,7 +953,7 @@ int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
         boss.recovery = fmaxf(0, boss.recovery - dt);
         int choice = -1;
         if (!detour && dy < 6.f && alignment > .76f && !boss.recovery &&
-            !MEM32(0x165A040) && (int16_t)MEM16(player+0x110)>0 &&
+            !MEM32(TITLE_DATA(0x165A040)) && (int16_t)MEM16(player+0x110)>0 &&
             MEM32(player+8) != 81)  /* let the native heavy fall finish */
             choice = choose_move(dist,alignment,dy);
         if (choice >= 0) {
@@ -1032,7 +1033,7 @@ int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
     int followup = clip == CROSSCUT && boss.age >= RETURN_START;
     unsigned hit_bit = followup ? 2u : 1u;
     if (clip != STALK && !missed_grab && (int16_t)MEM16(player+0x110)>0 &&
-        !MEM32(0x165A040)) {
+        !MEM32(TITLE_DATA(0x165A040))) {
         dx = MEMF(player + 0x98)-MEMF(actor + 0x98);
         dz = MEMF(player + 0xA0)-MEMF(actor + 0xA0);
         Point feet = {fx*dz-fz*dx, MEMF(player+0x9C)-MEMF(actor+0x9C), fx*dx+fz*dz};
@@ -1050,7 +1051,7 @@ int recomp_jason_tick(uint32_t actor, uint32_t record, unsigned *damage)
 
 void recomp_jason_hit_reaction(uint32_t attacker, int lethal)
 {
-    uint32_t player = MEM32(0x1619BDC);
+    uint32_t player = MEM32(TITLE_DATA(0x1619BDC));
     float x = MEMF(player + 0x98) - MEMF(attacker + 0x98);
     float z = MEMF(player + 0xA0) - MEMF(attacker + 0xA0);
     float distance = fmaxf(.001f,hypotf(x,z));
@@ -1065,8 +1066,8 @@ void recomp_jason_hit_reaction(uint32_t attacker, int lethal)
     PUSH32(g_esp, 0u);
     PUSH32(g_esp, player + 0xC8);
     PUSH32(g_esp, incoming);
-    PUSH32(g_esp, 0x0005CCCEu);
-    RECOMP_ABI_CALL(0x000A3A40u, sub_000A3A40);
+    PUSH32(g_esp, TITLE_TEXT(0x0005CCCEu));
+    RECOMP_ABI_CALL(TITLE_TEXT(0x000A3A40u), TITLE_FUNCTION(sub_000A3A40, sub_000A3A30));
     g_esp += 24;
     unsigned direction = g_eax;
 
@@ -1098,7 +1099,7 @@ void recomp_jason_hit_reaction(uint32_t attacker, int lethal)
     } else {
         PUSH32(g_esp, direction);
         PUSH32(g_esp, player);
-        PUSH32(g_esp, 0x0005ECDDu);
+        PUSH32(g_esp, TITLE_TEXT(0x0005ECDDu));
         RECOMP_ABI_CALL(0x0002AD60u, sub_0002AD60);
         g_esp += 8;
     }

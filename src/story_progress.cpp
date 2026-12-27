@@ -1,3 +1,4 @@
+#include "title_revision.h"
 #include "story_progress.h"
 #include "boss_rush.h"
 #include "survival.h"
@@ -26,7 +27,7 @@ constexpr Chapter chapters[] = {
 };
 constexpr unsigned chapterCount = sizeof(chapters)/sizeof(chapters[0]);
 constexpr unsigned retailVersion = 0x023c03f7;
-constexpr unsigned retryBuffer = 0x160aae0;
+constexpr unsigned retryBuffer = TITLE_DATA(0x160aae0);
 template<class T> T &ram(unsigned va) { return *reinterpret_cast<T *>(xbox_GetMemoryOffset()+va); }
 using Bytes = std::vector<unsigned char>;
 namespace fs = std::filesystem;
@@ -85,9 +86,9 @@ int indexOf(unsigned sequence) {
     return -1;
 }
 int currentChapter() {
-    if (!(ram<unsigned>(0x1634bf8)&0x80) || (ram<unsigned>(0x165a08c)&1)) return -1;
-    int index = indexOf(ram<unsigned>(0x160f64));
-    return index >= 0 && chapters[index].map == ram<unsigned>(0x163c6dc) ? index : -1;
+    if (!(ram<unsigned>(TITLE_DATA(0x1634bf8))&0x80) || (ram<unsigned>(TITLE_DATA(0x165a08c))&1)) return -1;
+    int index = indexOf(ram<unsigned>(TITLE_DATA(0x160f64)));
+    return index >= 0 && chapters[index].map == ram<unsigned>(TITLE_DATA(0x163c6dc)) ? index : -1;
 }
 // During possession both the player and camera follow a Deadite. The native
 // world save keeps the camera target and Ash's fade flag, but the spell
@@ -97,11 +98,11 @@ constexpr unsigned actorFade = 0x400u;
 // runs on the actor clock, which is not advanced by the cutscene skip loop.
 std::atomic<unsigned> arrivalActor{0};
 unsigned ashBody() {
-    const unsigned actors=ram<unsigned>(0x16d814);
+    const unsigned actors=ram<unsigned>(TITLE_DATA(0x16d814));
     return actors>=0x80000000u && actors<=0x83fffe00u ? actors+0x68 : 0;
 }
 bool possessing() {
-    const unsigned controller=ram<unsigned>(0x161acc);
+    const unsigned controller=ram<unsigned>(TITLE_DATA(0x161acc));
     return controller && ram<unsigned>(controller)!=0;
 }
 // The retail packet starts with its logical byte length. Native save slots also
@@ -161,9 +162,9 @@ void learn(unsigned count) {
     writeFile(L"chapters.dat",&count,sizeof(count));
 }
 int journalTier() {
-    unsigned count=ram<uint8_t>(0x163d2a0), done=0;
+    unsigned count=ram<uint8_t>(TITLE_DATA(0x163d2a0)), done=0;
     if (count>32) return -1;
-    for (unsigned i=0; i<count; ++i) if (ram<uint16_t>(0x163d2c2+2*i)&0x8000) ++done;
+    for (unsigned i=0; i<count; ++i) if (ram<uint16_t>(TITLE_DATA(0x163d2c2)+2*i)&0x8000) ++done;
     return int(done/3);
 }
 // Locate the native spell block past the actor, camera and mission-script tables.
@@ -241,10 +242,10 @@ Progress readProgress(const void *data,unsigned size) {
 bool tagged(const Bytes &data) {
     return !data.empty() && readProgress(data.data(),word(data.data(),0)).playing;
 }
-unsigned &owned(unsigned id) { return ram<unsigned>(0x1603dc0+4*id); }
-unsigned &learned(unsigned id) { return ram<unsigned>(0x16041e4+4*id); }
-int16_t &reserve(unsigned a) { return ram<int16_t>(0x163604+16*a); }
-int16_t &loaded(unsigned a) { return ram<int16_t>(0x163606+16*a); }
+unsigned &owned(unsigned id) { return ram<unsigned>(TITLE_DATA(0x1603dc0)+4*id); }
+unsigned &learned(unsigned id) { return ram<unsigned>(TITLE_DATA(0x16041e4)+4*id); }
+int16_t &reserve(unsigned a) { return ram<int16_t>(TITLE_DATA(0x163604)+16*a); }
+int16_t &loaded(unsigned a) { return ram<int16_t>(TITLE_DATA(0x163606)+16*a); }
 unsigned amount(int value) { return unsigned(std::max(0,std::min(value,9999))); }
 Kit snapshot(const void *packet=nullptr) {
     Kit kit;
@@ -299,7 +300,7 @@ void normalize() {
         const unsigned replacement=best(id);
         if (replacement==id) continue;
         owned(id)=0;
-        for (unsigned slot:{0x16040a4u,0x16040a8u,0x16040acu})
+        for (unsigned slot:{TITLE_DATA(0x16040a4u),TITLE_DATA(0x16040a8u),TITLE_DATA(0x16040acu)})
             if (ram<unsigned>(slot)==id) ram<unsigned>(slot)=replacement;
     }
 }
@@ -320,32 +321,32 @@ void apply(const Kit &kit) {
     for (unsigned id:weapons) {
         if (!(kit.gear&bit(id))) continue;
         owned(id)=1;
-        ram<int16_t>(0x1603e54+16*id)=0;
+        ram<int16_t>(TITLE_DATA(0x1603e54)+16*id)=0;
     }
     normalize();
     const unsigned saw=best(4);
-    if (owned(saw)==1 && ram<unsigned>(0x16040a8)<=1) ram<unsigned>(0x16040a8)=saw;
+    if (owned(saw)==1 && ram<unsigned>(TITLE_DATA(0x16040a8))<=1) ram<unsigned>(TITLE_DATA(0x16040a8))=saw;
     // Preserve the fresh game's starter ammo as a floor. Split each pool only
     // once, even if a throwable and a launcher share it.
     for (unsigned a=1;a<18;++a) {
         unsigned clip=0;
         for (unsigned id:weapons)
             if (owned(id)==1 && ammoType(id)==a)
-                clip=std::max(clip,std::min(999u,ram<unsigned>(0x162aa4+80*id)));
+                clip=std::max(clip,std::min(999u,ram<unsigned>(TITLE_DATA(0x162aa4)+80*id)));
         unsigned total=std::max(amount(reserve(a)+loaded(a)),std::min(9999u,kit.ammo[a]));
         if (clip) total=std::max(total,clip);
         if (!total) continue;
-        ram<unsigned>(0x163600+16*a)=1;
+        ram<unsigned>(TITLE_DATA(0x163600)+16*a)=1;
         loaded(a)=int16_t(std::min(total,clip));
         reserve(a)=int16_t(total-loaded(a));
     }
     for (unsigned i=0;i<12;++i) if (kit.spells&bit(i)) learned(i)=1;
     if (kit.spells) {
-        float &capacity=ram<float>(0x16041c4);
+        float &capacity=ram<float>(TITLE_DATA(0x16041c4));
         capacity=std::max(100.f,capacity);
-        ram<float>(0x16041c0)=capacity;
+        ram<float>(TITLE_DATA(0x16041c0))=capacity;
     }
-    ram<unsigned>(0x16388ac)=1;
+    ram<unsigned>(TITLE_DATA(0x16388ac))=1;
 }
 } // namespace plus
 
@@ -399,7 +400,7 @@ void queue() {
 unsigned timeNow() { return unsigned(std::min(double(maxTime),run.elapsed*100+.5)); }
 unsigned player() {
     const unsigned ash=ashBody();
-    return ash ? ash : ram<unsigned>(0x1619bdc);
+    return ash ? ash : ram<unsigned>(TITLE_DATA(0x1619bdc));
 }
 void capture() {
     auto &s=run.supplies;
@@ -407,12 +408,12 @@ void capture() {
     s.weapons=kit.gear;
     s.spells=kit.spells;
     for (unsigned a=1;a<std::size(s.ammo);++a)
-        s.ammo[a]={ram<unsigned>(0x163600+16*a),plus::reserve(a),plus::loaded(a)};
-    s.primary=ram<unsigned>(0x16040a4);
-    s.secondary=ram<unsigned>(0x16040a8);
-    s.previous=ram<unsigned>(0x16040ac);
-    s.kits=ram<uint8_t>(0x1628d81);
-    s.energy=ram<float>(0x16041c0);
+        s.ammo[a]={ram<unsigned>(TITLE_DATA(0x163600)+16*a),plus::reserve(a),plus::loaded(a)};
+    s.primary=ram<unsigned>(TITLE_DATA(0x16040a4));
+    s.secondary=ram<unsigned>(TITLE_DATA(0x16040a8));
+    s.previous=ram<unsigned>(TITLE_DATA(0x16040ac));
+    s.kits=ram<uint8_t>(TITLE_DATA(0x1628d81));
+    s.energy=ram<float>(TITLE_DATA(0x16041c0));
     const unsigned ash=player();
     s.health=ash ? ram<int16_t>(ash+0x110) : int16_t(run.lastHealth);
 }
@@ -421,21 +422,21 @@ void loadout() {
         const auto &s=run.supplies;
         for (unsigned id:plus::weapons) {
             plus::owned(id)=(s.weapons&plus::bit(id))!=0;
-            if (plus::owned(id)) ram<int16_t>(0x1603e54+16*id)=0;
+            if (plus::owned(id)) ram<int16_t>(TITLE_DATA(0x1603e54)+16*id)=0;
         }
         for (unsigned i=0;i<12;++i) plus::learned(i)=(s.spells&plus::bit(i))!=0;
         for (unsigned a=1;a<std::size(s.ammo);++a) {
-            ram<unsigned>(0x163600+16*a)=s.ammo[a].enabled;
+            ram<unsigned>(TITLE_DATA(0x163600)+16*a)=s.ammo[a].enabled;
             plus::reserve(a)=s.ammo[a].reserve;
             plus::loaded(a)=s.ammo[a].loaded;
         }
-        ram<unsigned>(0x16040a4)=s.primary;
-        ram<unsigned>(0x16040a8)=s.secondary;
-        ram<unsigned>(0x16040ac)=s.previous;
-        ram<uint8_t>(0x1628d81)=s.kits;
-        ram<float>(0x16041c0)=s.energy;
+        ram<unsigned>(TITLE_DATA(0x16040a4))=s.primary;
+        ram<unsigned>(TITLE_DATA(0x16040a8))=s.secondary;
+        ram<unsigned>(TITLE_DATA(0x16040ac))=s.previous;
+        ram<uint8_t>(TITLE_DATA(0x1628d81))=s.kits;
+        ram<float>(TITLE_DATA(0x16041c0))=s.energy;
         if (unsigned ash=player()) ram<int16_t>(ash+0x110)=s.health;
-        ram<unsigned>(0x16388ac)=1;
+        ram<unsigned>(TITLE_DATA(0x16388ac))=1;
         return;
     }
     // Only the opening fight and a fresh retry receive the starter kit.
@@ -445,8 +446,8 @@ void loadout() {
     kit.ammo[11]=120; kit.ammo[13]=8; kit.ammo[16]=100;
     kit.spells=plus::spellMask;
     plus::apply(kit);
-    ram<unsigned>(0x16040a4)=ram<unsigned>(0x16040ac)=15;
-    ram<unsigned>(0x16040a8)=4;
+    ram<unsigned>(TITLE_DATA(0x16040a4))=ram<unsigned>(TITLE_DATA(0x16040ac))=15;
+    ram<unsigned>(TITLE_DATA(0x16040a8))=4;
 }
 } // namespace rush
 
@@ -487,13 +488,13 @@ extern "C" const BossRushPickup *boss_rush_pickups(unsigned *size) {
     return drops[run.index];
 }
 extern "C" unsigned boss_rush_drop_count(unsigned item) {
-    const unsigned total=ram<uint16_t>(0x1620e20);
+    const unsigned total=ram<uint16_t>(TITLE_DATA(0x1620e20));
     if (rush::run.phase!=rush::Phase::fighting || !rush::run.placed) return total;
     // Eldridge and Trisha replenish their own ammo when the player runs low.
     // Extra health and shell cases must not take up those drop slots.
     unsigned matching=0;
     for (unsigned i=0;i<100;++i) {
-        unsigned slot=0x1620e24+0x104*i;
+        unsigned slot=TITLE_DATA(0x1620e24)+0x104*i;
         if (ram<unsigned>(slot) && ram<uint16_t>(slot+0xec)==item) ++matching;
     }
     return matching;
@@ -508,8 +509,8 @@ extern "C" void boss_rush_tick(float step,int controlled,int assisted,int health
     using namespace rush;
     if (run.phase!=Phase::fighting) return;
     if (assisted) run.assisted=true;
-    if (!controlled || ram<unsigned>(0x16d5d0)!=1 || ram<unsigned>(0x1609e20) ||
-        ram<unsigned>(0x163d21c) || ram<unsigned>(0x163d210)) return;
+    if (!controlled || ram<unsigned>(TITLE_DATA(0x16d5d0))!=1 || ram<unsigned>(TITLE_DATA(0x1609e20)) ||
+        ram<unsigned>(TITLE_DATA(0x163d21c)) || ram<unsigned>(TITLE_DATA(0x163d210))) return;
     if (run.lastHealth>=0 && health<run.lastHealth) run.hurt=true;
     run.lastHealth=health;
     // One step is 1/30 s. Count simulated play, never presentation frames.
@@ -534,8 +535,8 @@ extern "C" int boss_rush_leave() {
     if (run.phase==Phase::idle || run.phase==Phase::queued) return 0;
     // Consume the retail advance bit before it can play a campaign movie,
     // offer a save or advance to a non-boss chapter. Pause / Quit just exits.
-    const bool advance=ram<unsigned>(0x16d930)!=0;
-    ram<unsigned>(0x16d930)=0;
+    const bool advance=ram<unsigned>(TITLE_DATA(0x16d930))!=0;
+    ram<unsigned>(TITLE_DATA(0x16d930))=0;
     if (advance && run.phase==Phase::cleared) {
         const unsigned total=timeNow();
         run.split[run.index]=total;
@@ -615,14 +616,14 @@ extern "C" void story_loadout_caption(char *text,size_t length) {
     snprintf(text,length,"%u weapon%s    %u spell%s",weapons,weapons==1?"":"s",spells,spells==1?"":"s");
 }
 extern "C" int story_request_plus() {
-    if (!plus::unlocked || ram<unsigned>(0x163d21c)) return 0;
+    if (!plus::unlocked || ram<unsigned>(TITLE_DATA(0x163d21c))) return 0;
     requested=-1; requestedRecovery=museumRequested=false;
     staged.clear(); replayKit=nullptr;
     plus::requested=true;
     return 1;
 }
 extern "C" int story_campaign_finished() {
-    if (boss_rush_active() || museumActive || (ram<unsigned>(0x165a08c)&1) || (active!=8 && currentChapter()!=8)) return 0;
+    if (boss_rush_active() || museumActive || (ram<unsigned>(TITLE_DATA(0x165a08c))&1) || (active!=8 && currentChapter()!=8)) return 0;
     if (replay && plus::unlocked) return 0;
     const bool crowned=plus::run.playing && !replay;
     auto kit=plus::snapshot();
@@ -635,7 +636,7 @@ extern "C" void story_seed_plus() {
         plus::normalize();
         return;
     }
-    if (!plus::pending || currentChapter()!=0 || museumActive || replay || ram<unsigned>(0x163c6d8)) return;
+    if (!plus::pending || currentChapter()!=0 || museumActive || replay || ram<unsigned>(TITLE_DATA(0x163c6d8))) return;
     plus::pending=false;
     plus::run={true,plus::bit(15),0};
     plus::apply(plus::cleared);
@@ -645,7 +646,7 @@ extern "C" void story_pack_plus(void *packet,unsigned size) {
     auto *p=static_cast<unsigned char *>(packet);
     size_t spells=spellOffset(p,size);
     if (!spells || spells+0x40>size) return;
-    const bool playing=plus::run.playing && !museumActive && !(ram<unsigned>(0x165a08c)&1);
+    const bool playing=plus::run.playing && !museumActive && !(ram<unsigned>(TITLE_DATA(0x165a08c))&1);
     unsigned state=playing ? plus::header|plus::run.learned : 0;
     unsigned gear=playing ? plus::gearTag|plus::run.found : 0;
     memcpy(p+0x1c,&state,4);
@@ -684,7 +685,7 @@ extern "C" int story_duplicate_weapon(unsigned id,unsigned quantity) {
     unsigned a=plus::ammoType(equipped);
     if (a && quantity && quantity<0x8000) {
         plus::reserve(a)=int16_t(plus::amount(plus::reserve(a)+int(quantity)));
-        ram<unsigned>(0x163600+16*a)=1;
+        ram<unsigned>(TITLE_DATA(0x163600)+16*a)=1;
     }
     return 1;
 }
@@ -769,7 +770,7 @@ extern "C" int story_museum_available() {
     return 1;
 }
 extern "C" int story_request_museum() {
-    if (ram<unsigned>(0x163d21c) || !story_museum_available()) return 0;
+    if (ram<unsigned>(TITLE_DATA(0x163d21c)) || !story_museum_available()) return 0;
     staged.clear();
     entryLoadout.clear();
     replayKit=nullptr;
@@ -819,16 +820,16 @@ extern "C" int story_begin_requested() {
     armed=requestedRecovery;
     bool restore=!staged.empty();
     if (restore) installPacket(staged);
-    ram<unsigned>(0x160f64)=chapter.sequence;
-    ram<unsigned>(0x163c6dc)=chapter.map;
-    ram<unsigned>(0x1634bf8)=(ram<unsigned>(0x1634bf8)&~0x4020u)|0x80u|(restore ? 0x4000u : 0);
-    ram<unsigned>(0x163c6d8)=restore;
-    ram<unsigned>(0x1628148)=restore ? 1 : 0;
-    ram<unsigned>(0x160f60)=restore ? 0 : 1;
-    ram<unsigned>(0x16015c)=8;
-    ram<unsigned>(0x16d930)=0;
-    ram<unsigned>(0x161a78)=1;
-    ram<unsigned>(0x16d59c)=0;
+    ram<unsigned>(TITLE_DATA(0x160f64))=chapter.sequence;
+    ram<unsigned>(TITLE_DATA(0x163c6dc))=chapter.map;
+    ram<unsigned>(TITLE_DATA(0x1634bf8))=(ram<unsigned>(TITLE_DATA(0x1634bf8))&~0x4020u)|0x80u|(restore ? 0x4000u : 0);
+    ram<unsigned>(TITLE_DATA(0x163c6d8))=restore;
+    ram<unsigned>(TITLE_DATA(0x1628148))=restore ? 1 : 0;
+    ram<unsigned>(TITLE_DATA(0x160f60))=restore ? 0 : 1;
+    ram<unsigned>(TITLE_DATA(0x16015c))=8;
+    ram<unsigned>(TITLE_DATA(0x16d930))=0;
+    ram<unsigned>(TITLE_DATA(0x161a78))=1;
+    ram<unsigned>(TITLE_DATA(0x16d59c))=0;
     requested=-1;
     staged.clear();
     return 1;
@@ -836,7 +837,7 @@ extern "C" int story_begin_requested() {
 extern "C" int story_remember_entry(void *save) {
     if (museumActive || boss_rush_active() || plus::run.playing) return 0;
     int index=currentChapter();
-    if (index<0 || ram<unsigned>(0x163c6d8) || (word(save,12)&1) || word(save,8)!=chapters[index].sequence) return 0;
+    if (index<0 || ram<unsigned>(TITLE_DATA(0x163c6d8)) || (word(save,12)&1) || word(save,8)!=chapters[index].sequence) return 0;
     unsigned size=validPacket(save,STORY_SAVE_CAPACITY);
     if (!size) return 0;
     if (!replay) { writeRecord(entryName(index),save,size); return 0; }
@@ -863,10 +864,10 @@ extern "C" void story_world_restored() {
     // table here. No chapter starts, museum tours or active gameplay ticks.
     if (museumActive || currentChapter()<0 || possessing()) return;
     const unsigned ash=ashBody();
-    if (!ash || ash!=ram<unsigned>(0x1619bdc) ||
+    if (!ash || ash!=ram<unsigned>(TITLE_DATA(0x1619bdc)) ||
         !(ram<unsigned>(ash+0xf4)&actorFade) || ram<int16_t>(ash+0x110)<=0) return;
     ram<unsigned>(ash+0xf4)&=~actorFade;
-    ram<unsigned>(0x1651e78)=ash;
+    ram<unsigned>(TITLE_DATA(0x1651e78))=ash;
 }
 extern "C" void story_level_started() {
     arrivalActor=0;
@@ -881,11 +882,11 @@ extern "C" void story_level_started() {
     savedTier=-1; eligibleSince=0; retryAfter=0;
 }
 extern "C" int story_checkpoint_due() {
-    if (active<0 || currentChapter()!=active || ram<unsigned>(0x16d5d0)!=1) return 0;
-    const unsigned actor=ram<unsigned>(0x1619bdc);
-    if (ram<unsigned>(0x1609e20) || ram<unsigned>(0x163d21c) || ram<unsigned>(0x16379ac) ||
-        ram<unsigned>(0x165a040) || ram<unsigned>(0x1628158) || !actor || actor!=ashBody() ||
-        actor!=ram<unsigned>(0x1651e78) || possessing() || (ram<unsigned>(actor+0xf4)&actorFade) ||
+    if (active<0 || currentChapter()!=active || ram<unsigned>(TITLE_DATA(0x16d5d0))!=1) return 0;
+    const unsigned actor=ram<unsigned>(TITLE_DATA(0x1619bdc));
+    if (ram<unsigned>(TITLE_DATA(0x1609e20)) || ram<unsigned>(TITLE_DATA(0x163d21c)) || ram<unsigned>(TITLE_DATA(0x16379ac)) ||
+        ram<unsigned>(TITLE_DATA(0x165a040)) || ram<unsigned>(TITLE_DATA(0x1628158)) || !actor || actor!=ashBody() ||
+        actor!=ram<unsigned>(TITLE_DATA(0x1651e78)) || possessing() || (ram<unsigned>(actor+0xf4)&actorFade) ||
         ram<int16_t>(actor+0x110)<=0) { eligibleSince=0; return 0; }
     int tier=journalTier();
     if (savedTier<0) savedTier=tier;
@@ -918,13 +919,13 @@ extern "C" int story_cutscene_input(unsigned held, int button_pressed) {
     static bool previous=false;
     static unsigned drain=0;
     drain &= held;
-    const unsigned state=ram<unsigned>(0x1609e20);
-    const bool scene=state>=1 && state<=4 && currentChapter()>=0 && ram<unsigned>(0x16d5d0)==1 && !ram<unsigned>(0x163d21c);
-    const bool paused=ram<unsigned>(0x163d21c)!=0;
+    const unsigned state=ram<unsigned>(TITLE_DATA(0x1609e20));
+    const bool scene=state>=1 && state<=4 && currentChapter()>=0 && ram<unsigned>(TITLE_DATA(0x16d5d0))==1 && !ram<unsigned>(TITLE_DATA(0x163d21c));
+    const bool paused=ram<unsigned>(TITLE_DATA(0x163d21c))!=0;
     if (!state) arrivalActor=0;
-    if (scene && !museumActive && ram<uint8_t>(0x1609f83)==6) {
+    if (scene && !museumActive && ram<uint8_t>(TITLE_DATA(0x1609f83))==6) {
         const unsigned ash=ashBody();
-        if (ash && ash==ram<unsigned>(0x1619bdc) && (ram<unsigned>(ash+0xf4)&actorFade) && !possessing())
+        if (ash && ash==ram<unsigned>(TITLE_DATA(0x1619bdc)) && (ram<unsigned>(ash+0xf4)&actorFade) && !possessing())
             arrivalActor=ash;
     }
     dialogue_audio_tick((scene || (paused && state>=1 && state<=4 && currentChapter()>=0)) &&
@@ -976,9 +977,9 @@ extern "C" int story_cutscene_input(unsigned held, int button_pressed) {
     return int(drain);
 }
 extern "C" unsigned story_scene_brightness() {
-    if (museumActive && ram<unsigned>(0x160f64)==3 && ram<unsigned>(0x16d5d0)==1 &&
-        !ram<unsigned>(0x163d21c)) {
-        const unsigned state=ram<unsigned>(0x1609e20);
+    if (museumActive && ram<unsigned>(TITLE_DATA(0x160f64))==3 && ram<unsigned>(TITLE_DATA(0x16d5d0))==1 &&
+        !ram<unsigned>(TITLE_DATA(0x163d21c))) {
+        const unsigned state=ram<unsigned>(TITLE_DATA(0x1609e20));
         if (state>=1 && state<=4) return 0;
     }
     const uint64_t out=fadeOutAt.load(), in=fadeInAt.load();
@@ -995,8 +996,8 @@ extern "C" void story_skip_finished() {
     // Reveal it as soon as the native sequencer releases the camera.
     if (!skipping.exchange(false)) return;
     const unsigned ash=arrivalActor.exchange(0);
-    if (ash && !museumActive && currentChapter()>=0 && !ram<unsigned>(0x1609e20) &&
-        ash==ashBody() && ash==ram<unsigned>(0x1619bdc) && ash==ram<unsigned>(0x1651e78) &&
+    if (ash && !museumActive && currentChapter()>=0 && !ram<unsigned>(TITLE_DATA(0x1609e20)) &&
+        ash==ashBody() && ash==ram<unsigned>(TITLE_DATA(0x1619bdc)) && ash==ram<unsigned>(TITLE_DATA(0x1651e78)) &&
         !possessing() && ram<int16_t>(ash+0x110)>0)
         ram<unsigned>(ash+0xf4)&=~actorFade;
     fadeInAt=sceneTimeMs();
