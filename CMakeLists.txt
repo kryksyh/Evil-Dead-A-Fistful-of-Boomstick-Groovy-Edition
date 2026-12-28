@@ -46,7 +46,11 @@ endif()
 
 # Compile the retail vertex programs to straight-line host arithmetic. Other
 # programs and builds without the local XBE continue to use the interpreter.
-find_package(Python3 QUIET COMPONENTS Interpreter)
+if(BOOMSTICK_HOST_ONLY)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+else()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+endif()
 set(TITLE_XBE "${CMAKE_CURRENT_SOURCE_DIR}/game/Default.xbe")
 # The Russian localization uses the U.S. declarations and addresses.
 # Unedited chunk 11 distinguishes all three builds, even without a local disc.
@@ -106,6 +110,25 @@ endif()
 # time, so a newly generated file (an extra chunk, recomp_stubs_unresolved.c)
 # is silently left out of the build and shows up as unresolved externals.
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
+
+# Bind the gameplay clock after the revision-specific translation is verified.
+# Keep src/recomp/gen pristine for guest.py --check and --record.
+if(NOT BOOMSTICK_HOST_ONLY)
+    set(TIMING_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/tools/release/level_timing.py")
+    set(GUEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
+    foreach(index RANGE 0 4)
+        set(original "${GUEST_DIR}/recomp_000${index}.c")
+        set(timed "${CMAKE_CURRENT_BINARY_DIR}/timed/recomp_000${index}.c")
+        add_custom_command(OUTPUT "${timed}"
+            COMMAND "${Python3_EXECUTABLE}" "${TIMING_COMPILER}" "${original}" "${timed}"
+                "$<$<BOOL:${TITLE_GERMANY}>:--german>"
+            DEPENDS "${original}" "${TIMING_COMPILER}" tools/release/germany.py recomp/germany.json
+            COMMAND_EXPAND_LISTS VERBATIM)
+        set_source_files_properties("${timed}" PROPERTIES INCLUDE_DIRECTORIES "${GUEST_DIR}")
+        list(REMOVE_ITEM RECOMP_GEN_SOURCES "${original}")
+        list(APPEND RECOMP_GEN_SOURCES "${timed}")
+    endforeach()
+endif()
 
 set(GAME_SOURCES
     src/main.c

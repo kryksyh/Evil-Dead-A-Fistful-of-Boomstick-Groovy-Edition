@@ -30,16 +30,34 @@
 #include "controller_input.h"
 #include "controller_rumble.h"
 #include "game_focus.h"
+#include "level_clock.h"
 #include "platform/host_time.h"
 
 /* The game's movement and animation use units of one thirtieth of a
  * second. Retail adds 0.5 on each NTSC field or 0.6 on each PAL field.
  * Render and simulation can have different cadences on the host. */
 static uint64_t last_level_update;
+static double level_ticks, level_fields;
+static uint64_t previous_field, current_field;
+
+double recomp_level_ticks(void)
+{
+    return level_ticks;
+}
+
+/* Check for a boundary crossed in (previous, current]. A slow update can
+ * skip the exact field and a fast display can show a field more than once.
+ * Coalesce missed emissions into one, without consuming another actor's turn. */
+int recomp_level_due(uint32_t period, uint32_t offset)
+{
+    return period && (current_field + offset) / period != (previous_field + offset) / period;
+}
 
 void recomp_reset_level_clock(void)
 {
     last_level_update = 0;
+    level_ticks = level_fields = 0;
+    previous_field = current_field = 0;
     recomp_debug_level_begin();
 }
 
@@ -60,6 +78,13 @@ float recomp_level_step(float retail_field_step)
     float step = interrupted ? 1.0f : (float)(elapsed * (30.0 / 1000000000.0));
     last_level_update = now;
     step = recomp_debug_level_step(step);
+
+    /* Accumulate the same active time as movement, including the existing
+     * pause/load policy. Only periodic effects quantize to Xbox fields. */
+    level_ticks += step;
+    level_fields += (double)step / retail_field_step;
+    previous_field = current_field;
+    current_field = (uint64_t)(level_fields + 0.5);
 
     if (trace < 0) trace = getenv("RECOMP_TRACE_LEVEL_CLOCK") != NULL;
     if (trace) {

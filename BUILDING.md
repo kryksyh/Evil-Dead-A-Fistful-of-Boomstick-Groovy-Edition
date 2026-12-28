@@ -42,6 +42,10 @@ Setup verifies every required file while staging a private copy under `game/`. T
 
 The Russian localization uses the U.S. function addresses and patch locations. Its [manifest](recomp/russian.json) supplies separate hashes for `Default.xbe`, `gfx/FONTS.xmf`, `Text/EngText.cze` and five translated source files. All other inputs and generated sources must match the U.S. manifest. This applies only to the listed revision.
 
+After translation, CMake runs [level_timing.py](tools/release/level_timing.py) on five source files and compiles the copies under `<build>/timed/`. This keeps `src/recomp/gen/` available for verification against the original release manifests. Run `cmake --build build-native --parallel 4` to pick up timing changes on an existing installation.
+
+The [level clock](src/recomp_manual.c) accumulates active game time for the Talk, Read and Use animations. Selected particle emitters, quake effects and FriendlyDog health use the disc's field duration (NTSC 60 Hz or PAL 50 Hz). When a slow update crosses several emission intervals, the effect runs once for that update. The guest frame counter still handles work scheduling and menu input.
+
 For the German build, [the revision adapter](tools/release/germany.py) adjusts function metadata, patch locations and references in the handwritten edits. It leaves the disc executable unchanged. [The host bindings](src/title_revision.h) relocate static addresses in the C and C++ hooks. The build checks both original and patched translations against revision-specific hashes. Use `--record` only with the U.S. sources.
 
 To compile the host and runtime before importing a disc, use the following commands. This mode produces object files and runtime libraries only.
