@@ -111,22 +111,22 @@ endif()
 # is silently left out of the build and shows up as unresolved externals.
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 
-# Bind the gameplay clock after the revision-specific translation is verified.
+# Apply gameplay hooks after the revision-specific translation is verified.
 # Keep src/recomp/gen pristine for guest.py --check and --record.
 if(NOT BOOMSTICK_HOST_ONLY)
-    set(TIMING_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/tools/release/level_timing.py")
+    set(LEVEL_HOOKS "${CMAKE_CURRENT_SOURCE_DIR}/tools/release/level_hooks.py")
     set(GUEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
     foreach(index RANGE 0 4)
         set(original "${GUEST_DIR}/recomp_000${index}.c")
-        set(timed "${CMAKE_CURRENT_BINARY_DIR}/timed/recomp_000${index}.c")
-        add_custom_command(OUTPUT "${timed}"
-            COMMAND "${Python3_EXECUTABLE}" "${TIMING_COMPILER}" "${original}" "${timed}"
+        set(patched "${CMAKE_CURRENT_BINARY_DIR}/level/recomp_000${index}.c")
+        add_custom_command(OUTPUT "${patched}"
+            COMMAND "${Python3_EXECUTABLE}" "${LEVEL_HOOKS}" "${original}" "${patched}"
                 "$<$<BOOL:${TITLE_GERMANY}>:--german>"
-            DEPENDS "${original}" "${TIMING_COMPILER}" tools/release/germany.py recomp/germany.json
+            DEPENDS "${original}" "${LEVEL_HOOKS}" tools/release/germany.py recomp/germany.json
             COMMAND_EXPAND_LISTS VERBATIM)
-        set_source_files_properties("${timed}" PROPERTIES INCLUDE_DIRECTORIES "${GUEST_DIR}")
+        set_source_files_properties("${patched}" PROPERTIES INCLUDE_DIRECTORIES "${GUEST_DIR}")
         list(REMOVE_ITEM RECOMP_GEN_SOURCES "${original}")
-        list(APPEND RECOMP_GEN_SOURCES "${timed}")
+        list(APPEND RECOMP_GEN_SOURCES "${patched}")
     endforeach()
 endif()
 

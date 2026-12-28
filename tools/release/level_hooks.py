@@ -1,4 +1,4 @@
-"""Bind selected gameplay instructions to the level clock in build copies.
+"""Apply gameplay clock and camera hooks in build copies.
 
 The release manifests still verify the full upstream translation and its edits.
 Use guest labels rather than line numbers so menu edits cannot move a hook.
@@ -37,6 +37,8 @@ def patch(source, chunk, address):
     masks = {address(va) for va in MASKS.get(chunk, ())}
     full_rate = {address(va) for va in FULL_RATE.get(chunk, ())}
     targets = divisions | masks | full_rate
+    if chunk == 0:
+        targets.add(address(0x2348A))
     if chunk == 1:
         targets.add(address(0x42DFA))
 
@@ -46,7 +48,20 @@ def patch(source, chunk, address):
         label = re.match(r"loc_([0-9A-F]{8}): ;", block)
         if not label or (va := int(label[1], 16)) not in targets:
             continue
-        if va == address(0x42DFA):
+        if va == address(0x2348A):
+            # This block is reached only after the lock-on and recenter
+            # checks. Zero horizontal input normally leaves strafe follow
+            # and recent-target steering enabled. Bypass both while tilting
+            # and supply the one yaw value expected by the orbit solver.
+            old = "fp_push(look_x);"
+            new = f"""if (manual_camera && look_y != 0.0f && look_x == 0.0f &&
+        !MEM32(0x{address(0x1609E20):X})) {{
+        MEMF(0x{address(0x1651E84):X}) = 0.0f;
+        fp_push(0.0);
+        goto loc_{address(0x2357A):08X};
+    }}
+    {old}"""
+        elif va == address(0x42DFA):
             # Talk, Read and Use share this sine. Keep the original speed,
             # amplitude, x87 stack and the non-pulsing prompt variants.
             old = f"RECOMP_FP_PC(fp_top() * MEMF(0x{address(0x1628150):X}))"
@@ -72,11 +87,11 @@ def patch(source, chunk, address):
                 raise ValueError(f"Unexpected field mask at {va:#x}")
             new = f"!recomp_level_due(_fb + 1u, {int(odd)})"
         if block.count(old) != 1:
-            raise ValueError(f"Unexpected timing instruction at {va:#x}")
+            raise ValueError(f"Unexpected gameplay instruction at {va:#x}")
         blocks[i] = block.replace(old, new)
         seen.add(va)
     if targets - seen:
-        raise ValueError(f"Missing timing hooks: {sorted(map(hex, targets - seen))}")
+        raise ValueError(f"Missing gameplay hooks: {sorted(map(hex, targets - seen))}")
     return '#include "level_clock.h"\n' + "\n\n".join(blocks)
 
 

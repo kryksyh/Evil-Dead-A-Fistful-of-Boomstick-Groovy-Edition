@@ -273,7 +273,7 @@ void recomp_debug_init(const wchar_t *directory) {
     contrast = preference(L"Contrast", 100, 80, 120);
     xbox_FramebufferSetPicture(smooth, gammaTenths, contrast);
     invertX = preference(L"InvertX", 0, 0, 1);
-    invertY = preference(L"InvertY", 1, 0, 1);
+    invertY = preference(L"InvertY", 0, 0, 1);
     cameraSpeedX = preference(L"CameraSpeedX", 100, minCameraSpeed, maxCameraSpeed);
     cameraSpeedY = preference(L"CameraSpeedY", 125, minCameraSpeed, maxCameraSpeed);
     swapSticks = preference(L"SwapSticks", 0, 0, 1);
