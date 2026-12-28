@@ -577,9 +577,9 @@ static const struct { uint32_t offset; uint32_t idle_mask; } NV2A_IDLE[] = {
  * register itself reads 0. The bit has to be clear at the moment of the read,
  * which means the write must never deposit it.
  *
- * So the page is PAGE_READONLY: reads run at full speed and see plain memory,
+ * On Windows the page is PAGE_READONLY: reads see plain memory and
  * writes fault. The fault handler makes the page writable, single-steps the
- * faulting instruction, then masks RR out of the three control bytes and
+ * faulting instruction, then masks RR out of the channel control bytes and
  * re-protects. No instruction decoding, which matters because the write forms
  * a compiler emits here are not worth enumerating -- and being wrong about
  * one would corrupt a register rather than fail visibly.
@@ -591,10 +591,8 @@ static const struct { uint32_t offset; uint32_t idle_mask; } NV2A_IDLE[] = {
 #define AC97_RR           0x02u
 
 static void *g_ac97_page = NULL;      /* host address of the trapped page */
-static void *g_ac97_veh  = NULL;
-static RECOMP_TLS int s_ac97_stepping = 0;
 
-static void ac97_clear_reset_bits(void)
+static void ac97_clear_reset_bits(void *page)
 {
     /* Every bus-master channel, not the three a PC AC'97 has.
      *
@@ -608,15 +606,18 @@ static void ac97_clear_reset_bits(void)
     uint32_t off;
 
     for (off = 0x10B; off < 0x180; off += 0x10) {
-        volatile uint8_t *r = (volatile uint8_t *)((char *)g_ac97_page + off);
+        volatile uint8_t *r = (volatile uint8_t *)((char *)page + off);
         if (*r & AC97_RR)
             *r = (uint8_t)(*r & ~AC97_RR);
     }
 }
 
+#if defined(_WIN32)
+static void *g_ac97_veh = NULL;
+static RECOMP_TLS int s_ac97_stepping = 0;
+
 static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
 {
-#if defined(_WIN32)
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     DWORD old;
 
@@ -630,7 +631,7 @@ static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
      * mid-step. */
     if (code == EXCEPTION_SINGLE_STEP && s_ac97_stepping) {
         s_ac97_stepping = 0;
-        ac97_clear_reset_bits();
+        ac97_clear_reset_bits(g_ac97_page);
         VirtualProtect(g_ac97_page, AC97_TRAP_BYTES, PAGE_READONLY, &old);
         ep->ContextRecord->EFlags &= ~0x100u;   /* clear TF */
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -650,82 +651,60 @@ static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
-#else
-    /* The non-Windows VEH shim never fires and EXCEPTION_POINTERS is
-     * opaque there, so there is nothing to decode. */
-    (void)ep;
-    (void)s_ac97_stepping;
-    (void)ac97_clear_reset_bits;
-#endif
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-#if !defined(_WIN32) && (defined(__aarch64__) \
-        || (defined(__x86_64__) && defined(__linux__)))
+#elif defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__))
 #if defined(__aarch64__)
 #include "../platform/mmio_decode_a64.h"
 #else
 #include "../platform/mmio_decode_x86_64.h"
 #endif
 #include <sys/mman.h>
+#define AC97_POSIX_MMIO 1
 static size_t g_ac97_hsize;    /* host page: 16 KB on arm64 Darwin */
+static void *g_ac97_regs;
+static int g_ac97_posix_lock;
 
 static uint64_t ac97_posix_rd(void *dev, uint32_t off, int size)
 {
     uint64_t v = 0;
-    memcpy(&v, (char *)dev + off, size > 8 ? 8 : size);
+    if (off < g_ac97_hsize && (unsigned)size <= sizeof(v)
+            && (size_t)size <= g_ac97_hsize - off)
+        memcpy(&v, (char *)dev + off, size);
     return v;
 }
 
 static void ac97_posix_wr(void *dev, uint32_t off, uint64_t v, int size)
 {
-    memcpy((char *)dev + off, &v, size > 8 ? 8 : size);
+    if (off < g_ac97_hsize && (unsigned)size <= sizeof(v)
+            && (size_t)size <= g_ac97_hsize - off) {
+        memcpy((char *)dev + off, &v, size);
+        ac97_clear_reset_bits(dev);
+    }
 }
 
-/* POSIX arm64 half of the AC'97 write trap: the page is PROT_READ, so a
- * write arrives as SIGBUS/SIGSEGV; the title's fault handler reaches this
- * through xbox_PosixMmioFault before reporting. The store is emulated onto
- * the page (open for the moment), the controller's reaction applied, and the
- * page closed again. Returns 1 when the fault was this trap and the access
- * was serviced. */
-static volatile int g_ac97_posix_lock;
-
+/* DirectSound can reset a channel while an APU interrupt touches the same
+ * page. Changing its permissions inside the handler would let the other
+ * thread bypass the trap and observe RR set. Keep the guest page inaccessible
+ * and serialize both reads and writes to a private copy. The reset completes
+ * before any thread can read the control byte, even on a single-read wait. */
 int xbox_Ac97PosixFault(void *ucv, uintptr_t fault)
 {
     int ok;
+    uintptr_t off = fault - (uintptr_t)g_ac97_page;
 
-    if (!g_ac97_page || fault < (uintptr_t)g_ac97_page
-            || fault >= (uintptr_t)g_ac97_page + g_ac97_hsize)
+    if (!g_ac97_page || off >= g_ac97_hsize)
         return 0;
-    /* One trap at a time. The page is open process-wide while the store is
-     * emulated, so a second thread trapping in that window would have its
-     * page closed under it by the first thread's mprotect and fault inside
-     * the emulation. Spin: the window is a few hundred instructions, and a
-     * plain store from another thread while the page is open is still
-     * caught by the sweep below if it lands before it; one landing between
-     * the sweep and the close keeps its RR bit until the next trap. That
-     * residual needs two threads resetting channels at once, which
-     * DirectSound's single-threaded init never does. */
     while (__atomic_exchange_n(&g_ac97_posix_lock, 1, __ATOMIC_ACQUIRE))
         ;
-    /* Not opened: the emulated store would fault again on this thread,
-     * which holds the lock it would then spin on. Let it be reported. */
-    if (mprotect(g_ac97_page, g_ac97_hsize, PROT_READ | PROT_WRITE) != 0) {
-        __atomic_store_n(&g_ac97_posix_lock, 0, __ATOMIC_RELEASE);
-        return 0;
-    }
 #if defined(__aarch64__)
-    ok = mmio_emulate_a64((ucontext_t *)ucv,
-                          (uint32_t)(fault - (uintptr_t)g_ac97_page),
-                          g_ac97_page, ac97_posix_rd, ac97_posix_wr);
+    ok = mmio_emulate_a64((ucontext_t *)ucv, (uint32_t)off,
+                          g_ac97_regs, ac97_posix_rd, ac97_posix_wr);
 #else
-    ok = mmio_emulate_x86_64((ucontext_t *)ucv,
-                             (uint32_t)(fault - (uintptr_t)g_ac97_page),
-                             g_ac97_page, ac97_posix_rd, ac97_posix_wr);
+    ok = mmio_emulate_x86_64((ucontext_t *)ucv, (uint32_t)off,
+                             g_ac97_regs, ac97_posix_rd, ac97_posix_wr);
 #endif
-    if (ok)
-        ac97_clear_reset_bits();
-    mprotect(g_ac97_page, g_ac97_hsize, PROT_READ);
     __atomic_store_n(&g_ac97_posix_lock, 0, __ATOMIC_RELEASE);
     return ok;
 }
@@ -734,38 +713,29 @@ int xbox_Ac97PosixFault(void *ucv, uintptr_t fault)
 /* Arm the trap. Called once the MCPX aperture exists, and only alongside the
  * rest of RECOMP_AC97_READY: a title that never gets as far as resetting a
  * channel has nothing to gain from it, and the page fault costs something. */
-static void ac97_arm_write_trap(void)
+static BOOL ac97_arm_trap(void)
 {
-    DWORD old;
-
-    if (!g_mcpx_memory || g_ac97_page)
-        return;
-#if !defined(_WIN32) && !defined(__aarch64__) \
-        && !(defined(__x86_64__) && defined(__linux__))
-    /* No POSIX decoder for this host's stores: a trapped write would be a
-     * fault nothing services. Leave the page writable. */
-    (void)old;
-    fprintf(stderr, "  AC97: bus-master write trap not available on this"
-                    " host; a channel reset will spin\n");
-    return;
-#endif
+    if (g_ac97_page)
+        return TRUE;
     g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
-#if !defined(_WIN32) && defined(__aarch64__)
-    (void)old;
-    g_ac97_hsize = (size_t)sysconf(_SC_PAGESIZE);
-    if (g_ac97_hsize < AC97_TRAP_BYTES)
-        g_ac97_hsize = AC97_TRAP_BYTES;
-    if (mprotect(g_ac97_page, g_ac97_hsize, PROT_READ) != 0) {
+#if defined(AC97_POSIX_MMIO)
+    /* Preserve the codec-ready bit and any other registers sharing the
+     * host page. Allocate only at startup, never in the signal handler. */
+    long page_size = sysconf(_SC_PAGESIZE);
+    g_ac97_hsize = page_size > (long)AC97_TRAP_BYTES
+                 ? (size_t)page_size : AC97_TRAP_BYTES;
+    g_ac97_regs = malloc(g_ac97_hsize);
+    if (g_ac97_regs)
+        memcpy(g_ac97_regs, g_ac97_page, g_ac97_hsize);
+    if (!g_ac97_regs || mprotect(g_ac97_page, g_ac97_hsize, PROT_NONE) != 0) {
+        free(g_ac97_regs);
+        g_ac97_regs = NULL;
         g_ac97_page = NULL;
-        fprintf(stderr, "  AC97: could not arm the bus-master write trap;"
-                        " a channel reset will spin\n");
-        return;
+        fprintf(stderr, "  AC97: could not trap the bus-master registers\n");
+        return FALSE;
     }
-    fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
-                    " (POSIX; channel reset completes on write)\n",
-            XBOX_MCPX_BASE + AC97_NABM_OFFSET);
-    return;
-#endif
+#elif defined(_WIN32)
+    DWORD old;
     /* First, so it runs before the game target's own crash reporter, which
      * would otherwise print the write as an access violation. */
     g_ac97_veh = AddVectoredExceptionHandler(1, ac97_write_veh);
@@ -777,13 +747,18 @@ static void ac97_arm_write_trap(void)
             g_ac97_veh = NULL;
         }
         g_ac97_page = NULL;
-        fprintf(stderr, "  AC97: could not arm the bus-master write trap;"
-                        " a channel reset will spin\n");
-        return;
+        fprintf(stderr, "  AC97: could not arm the bus-master write trap\n");
+        return FALSE;
     }
-    fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
+#else
+    g_ac97_page = NULL;
+    fprintf(stderr, "  AC97: no bus-master register decoder on this host\n");
+    return FALSE;
+#endif
+    fprintf(stderr, "  AC97: bus-master registers trapped at 0x%08X"
                     " (channel reset completes on write)\n",
             XBOX_MCPX_BASE + AC97_NABM_OFFSET);
+    return TRUE;
 }
 
 /*
@@ -3360,8 +3335,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  * the emulated APU, which is the half that answers the DSP
                  * handshake. Backed as plain memory the guest's writes go
                  * nowhere the APU can see, so it initialises and then waits
-                 * forever. Only the APU's own 512K is unmapped: AC'97 above it
-                 * stays plain memory, which is what the codec-ready bit needs.
+                 * forever. AC'97 has its own register trap below.
                  *
                  * Enabled by the same variable, because neither half is any
                  * use without the other. */
@@ -3389,7 +3363,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     |= MCPX_AC97_CODEC_READY;
                 /* Before the trap is armed: this write would otherwise be
                  * the first thing to fault. */
-                ac97_arm_write_trap();
+                if (!ac97_arm_trap())
+                    return FALSE;
                 fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
                                 " (DirectSound will initialise)\n",
                         XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
@@ -3760,6 +3735,11 @@ void xbox_MemoryLayoutShutdown(void)
     }
 #endif
     if (g_mcpx_memory) {
+#if defined(AC97_POSIX_MMIO)
+        g_ac97_page = NULL;
+        free(g_ac97_regs);
+        g_ac97_regs = NULL;
+#endif
         VirtualFree(g_mcpx_memory, 0, MEM_RELEASE);
         g_mcpx_memory = NULL;
     }
