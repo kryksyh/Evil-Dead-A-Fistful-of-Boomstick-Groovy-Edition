@@ -111,6 +111,26 @@ void recomp_ground_steer(volatile float *facing_x, volatile float *facing_z, flo
     *move_z = target_z * travel;
 }
 
+static float camera_axis(float axis, float other)
+{
+    // A small off-axis error accumulates into a large tilt during a long
+    // turn. Taper the smaller component and preserve the full diagonal.
+    // The radial dead zone has already been applied to the stick.
+    const float threshold = 0.06f;
+    if (fabsf(axis) >= fabsf(other)) return axis;
+    float travel = (fabsf(axis) - threshold * fabsf(other)) / (1.0f - threshold);
+    return copysignf(fmaxf(0.0f, travel), axis);
+}
+
+void recomp_camera_response(float *x, float *y, float horizontal, float vertical)
+{
+    // Filter in stick space before applying independent signed speeds.
+    // Only change the local camera inputs, preserving aim flicks and movement.
+    const float raw_x = *x, raw_y = *y;
+    *x = camera_axis(raw_x, raw_y) * horizontal;
+    *y = camera_axis(raw_y, raw_x) * vertical;
+}
+
 float recomp_camera_follow(float step)
 {
     // Roughly 33 ms half-life at every supported frame rate.

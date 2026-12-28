@@ -21,6 +21,7 @@ void recomp_shape_player_sticks(const int16_t raw[4], float axes[4]);
 void recomp_ground_steer(volatile float *facing_x, volatile float *facing_z, float target_x, float target_z,
                          float pressure_squared, float speed, float step, volatile float *move_x, volatile float *move_z);
 void recomp_camera_look(float *x, float *y);
+void recomp_camera_response(float *x, float *y, float horizontal, float vertical);
 float recomp_camera_follow(float step);
 float recomp_camera_tilt(float input, float step);
 void recomp_reset_camera_tilt(void);

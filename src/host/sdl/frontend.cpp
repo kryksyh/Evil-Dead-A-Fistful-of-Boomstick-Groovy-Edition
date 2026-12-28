@@ -68,7 +68,9 @@ std::atomic<int> nativeMode{};
 std::atomic<bool> controllerHints{true};
 std::atomic<int> controllerStyle{PAD_XBOX};
 uint64_t lastPlayable;
-bool menu, swapSticks, invertX = true, invertY = true;
+bool menu, swapSticks, invertX, invertY;
+constexpr int minCameraSpeed = 50, maxCameraSpeed = 200;
+int cameraSpeedX, cameraSpeedY;
 int vibration = -1;
 unsigned subtitle = 100;
 gameplay::Teleport teleport;
@@ -270,8 +272,10 @@ void recomp_debug_init(const wchar_t *directory) {
     gammaTenths = preference(L"GammaTenths", 10, 8, 20);
     contrast = preference(L"Contrast", 100, 80, 120);
     xbox_FramebufferSetPicture(smooth, gammaTenths, contrast);
-    invertX = preference(L"InvertX", 1, 0, 1);
+    invertX = preference(L"InvertX", 0, 0, 1);
     invertY = preference(L"InvertY", 1, 0, 1);
+    cameraSpeedX = preference(L"CameraSpeedX", 100, minCameraSpeed, maxCameraSpeed);
+    cameraSpeedY = preference(L"CameraSpeedY", 125, minCameraSpeed, maxCameraSpeed);
     swapSticks = preference(L"SwapSticks", 0, 0, 1);
     std::iota(bindings.begin(), bindings.end(), 0);
     auto map = host::setting(settings, L"Groovy", L"ButtonMap");
@@ -438,8 +442,9 @@ int recomp_player_controls_active() {
 int recomp_player_view_visible() { return recomp_player_controls_active(); }
 void recomp_camera_look(float *x, float *y) {
     if (gameplay::cinematicCameraActive()) return;
-    if (!invertX) *x = -*x;
-    if (!invertY) *y = -*y;
+    // The original camera moves the eye around Ash, opposite to the look direction.
+    recomp_camera_response(x, y, (invertX ? cameraSpeedX : -cameraSpeedX) / 100.0f,
+                                 (invertY ? cameraSpeedY : -cameraSpeedY) / 100.0f);
 }
 
 void recomp_debug_input(XBOX_INPUT_STATE *state) {
@@ -693,6 +698,12 @@ void recomp_settings_adjust(int section, int row, int direction) {
         }
         xbox_FramebufferSetPicture(smooth, gammaTenths, contrast);
     } else if (section == SETTINGS_REMAP) {
+        if (row == REMAP_SPEED_X || row == REMAP_SPEED_Y) {
+            int &speed = row == REMAP_SPEED_X ? cameraSpeedX : cameraSpeedY;
+            speed = std::clamp(speed + 5 * direction, minCameraSpeed, maxCameraSpeed);
+            save(row == REMAP_SPEED_X ? L"CameraSpeedX" : L"CameraSpeedY", speed);
+            return;
+        }
         if (row == REMAP_INVERT_X) invertX = !invertX;
         if (row == REMAP_INVERT_Y) invertY = !invertY;
         if (row == REMAP_STICK) swapSticks = !swapSticks;
@@ -700,6 +711,9 @@ void recomp_settings_adjust(int section, int row, int direction) {
         if (row == REMAP_RESTORE) {
             promptMode = PROMPT_AUTO;
             invertX = invertY = true;
+            cameraSpeedX = cameraSpeedY = 100;
+            save(L"CameraSpeedX", cameraSpeedX);
+            save(L"CameraSpeedY", cameraSpeedY);
             swapSticks = false;
             std::iota(bindings.begin(), bindings.end(), 0);
             recomp_bind_button(0, 0);
@@ -770,10 +784,19 @@ void recomp_settings_label(int section, int row, char *out, size_t size) {
             return;
         }
     } else if (section == SETTINGS_REMAP) {
-        const char *rows[] = {invertX ? "Invert X   On" : "Invert X   Off", invertY ? "Invert Y   On" : "Invert Y   Off",
-            swapSticks ? "Movement   Right" : "Movement   Left", promptMode == PROMPT_AUTO ? "Prompts   Auto" :
-            promptMode == PROMPT_PS ? "Prompts   PlayStation" : "Prompts   Xbox", "Button bindings", "Restore original controls"};
-        if (unsigned(row) < std::size(rows)) label = rows[row];
+        if (row == REMAP_SPEED_X || row == REMAP_SPEED_Y) {
+            const int speed = row == REMAP_SPEED_X ? cameraSpeedX : cameraSpeedY;
+            std::snprintf(out, size, "Camera %c speed   %d.%02dx", row == REMAP_SPEED_X ? 'X' : 'Y',
+                          speed / 100, speed % 100);
+            return;
+        }
+        if (row == REMAP_INVERT_X) label = invertX ? "Invert X   On" : "Invert X   Off";
+        if (row == REMAP_INVERT_Y) label = invertY ? "Invert Y   On" : "Invert Y   Off";
+        if (row == REMAP_STICK) label = swapSticks ? "Movement   Right" : "Movement   Left";
+        if (row == REMAP_PROMPTS) label = promptMode == PROMPT_AUTO ? "Prompts   Auto" :
+            promptMode == PROMPT_PS ? "Prompts   PlayStation" : "Prompts   Xbox";
+        if (row == REMAP_BUTTONS) label = "Button bindings";
+        if (row == REMAP_RESTORE) label = "Restore original controls";
     } else if (section == SETTINGS_BINDINGS || section == SETTINGS_ASSIGN) label = recomp_button_name(row);
     else if (section == SETTINGS_PAUSE) {
         const char *rows[] = {miniMap ? "Mini Map   On" : "Mini Map   Off","Audio","Vibration","Controller","Display"};
