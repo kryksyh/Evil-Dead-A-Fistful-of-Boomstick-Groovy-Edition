@@ -24,6 +24,7 @@ extern "C"
 }
 #include "d3d/d3d8_swizzle.h"
 #include "level_shaders.h"
+#include "material.h"
 #include "ash_textures.h"
 #include "wardrobe_detail.h"
 #include "ui_textures.h"
@@ -631,29 +632,15 @@ bool ensureVertices(unsigned n)
 }
 ID3D11PixelShader *materialShader(const Constants &c)
 {
-    // The cinematic fade and letterbox use just factor zero and secondary
-    // vertex color. Running the general register interpreter here costs a
-    // full screen of work for every fade layer, especially at native 4K.
-    const auto &stage=c.stages[0];
-    if (c.limits[1] && !c.limits[3] && c.control[0]==0x11101 && !c.control[1] &&
-        c.control[2]==14 && c.control[3]==0x1c80 && stage[0]==0xc1200000 &&
-        stage[1]==0xd1301010 && stage[2]==0xc0 && stage[3]==0xc0)
-        return solidMaterial.Get();
-    // The textured shortcuts sample only stage zero in PROJECT2D mode.
-    if (!c.limits[1] || c.control[1] != 1 || c.control[3] != 0x1c80)
-        return ps.Get();
+    if (!c.limits[1]) return ps.Get();
     const auto &s = c.stages[0];
-    if (c.control[0] == 0x11101 && c.control[2] == 14 && s[2] == 0xc0 && s[3] == 0xc0)
-    {
-        if (s[0] == 0xc8c40000 && s[1] == 0xd8d41010)
-            return vertexMaterial.Get();
-        if (s[0] == 0xc8c10000 && s[1] == 0xd8d11010)
-            return constantMaterial.Get();
+    switch (boomstick::material(c.control[0], c.control[1], c.control[2], c.control[3], s[0], s[1], s[2], s[3])) {
+        case boomstick::Material::solid: return c.limits[3] ? ps.Get() : solidMaterial.Get();
+        case boomstick::Material::vertex: return vertexMaterial.Get();
+        case boomstick::Material::constant: return constantMaterial.Get();
+        case boomstick::Material::resolve: return resolve.Get();
+        default: return ps.Get();
     }
-    if (c.control[0] == 1 && c.control[2] == 12 && s[0] == 0x08200000 && s[1] == 0x14200000 && s[2] == 0xc00 &&
-        s[3] == 0xc00)
-        return resolve.Get();
-    return ps.Get();
 }
 // The title submits particle clouds one quad at a time. Preserve primitive
 // order while sharing one host draw for consecutive identical pipeline states.

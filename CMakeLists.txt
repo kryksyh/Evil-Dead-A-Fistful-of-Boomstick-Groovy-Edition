@@ -20,8 +20,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 if(WIN32)
     add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 elseif(UNIX)
-    # The title feeds the NV2A push-buffer executor directly. SDL presents
-    # its guest framebuffer, so no D3D8 translation or GL loader is needed.
+    # The NV2A executor uses Metal on macOS or its software renderer.
+    # SDL presents the guest framebuffer on either path.
     set(XBOXRECOMP_BUILD_D3D8 OFF)
     find_package(SDL2 REQUIRED)
 else()
@@ -176,6 +176,14 @@ else()
     endif()
 endif()
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(${PROJECT_NAME} PRIVATE src/host/macos/metal.mm src/host/macos/display.mm)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+    set_source_files_properties(src/host/macos/metal.mm src/host/macos/display.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Metal" "-framework Foundation" "-framework AppKit")
+endif()
 if(TITLE_GERMANY)
     target_compile_definitions(${PROJECT_NAME} PRIVATE BOOMSTICK_GERMANY)
 endif()

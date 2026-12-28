@@ -162,7 +162,7 @@ void recomp_select_ash_model(char *path)
 
 void boomstick_defaults(void)
 {
-    /* This project uses the software NV2A executor so D3D push-buffer work
+    /* This project uses the NV2A executor so D3D push-buffer work
      * advances before the guest reuses its ring. The runtime reads this flag
      * during memory-layout startup, so set the default before that begins. */
     host_default("RECOMP_PB_EXEC", "1");
@@ -191,7 +191,7 @@ void boomstick_defaults(void)
     /* The guest decoder produces black frames. Hosts can supply a player. */
     host_default("RECOMP_SKIP_XMV", "1");
     /* The runtime's framebuffer window is opt-in. Enable it for a normal
-     * desktop launch so the software NV2A output has a visible host window. */
+     * desktop launch so the NV2A output has a visible host window. */
     host_default("RECOMP_FB_WINDOW", "1");
     /* Capture and streaming tools use this caption to reacquire the window. */
     host_default("RECOMP_WINDOW_TITLE", "Evil Dead: A Fistful Of Boomstick");

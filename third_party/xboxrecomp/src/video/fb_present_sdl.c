@@ -30,13 +30,14 @@
  * Closing the window ends the process: the window owns the main thread, and
  * lifted code cannot be stopped mid-flight. atexit handlers still run.
  *
- * Knobs: RECOMP_PRESENT_VSYNC=0 presents without waiting for the display;
+ * Knobs: RECOMP_PRESENT_VSYNC=0 turns off display synchronization;
  * RECOMP_WINDOW_SCALE=<n> sizes the window (default 2);
  * RECOMP_FULLSCREEN=1 starts in borderless desktop fullscreen.
  */
 #if !defined(_WIN32)
 
 #include <SDL.h>
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -79,8 +80,124 @@ static volatile int    s_in_present;         /* executor inside Present */
 static volatile uint32_t s_fb_va, s_fb_pitch; /* AvSetDisplayMode surface */
 
 /* Counted at the flip, read once a second for the title bar. */
-static uint64_t s_flips;
 static uint32_t s_frame_draws;
+static unsigned s_rate;
+static uint64_t s_display_ns;
+static double (*s_refresh_query)(SDL_Window *);
+static SDL_Renderer *s_renderer;
+static int s_vsync;
+static int s_smooth;
+static unsigned s_picture = (10u << 8) | 100u;
+
+void xbox_FramebufferSetRate(unsigned fps)
+{
+    __atomic_store_n(&s_rate, fps, __ATOMIC_RELAXED);
+}
+
+void xbox_FramebufferSetRefreshQuery(double (*query)(SDL_Window *))
+{
+    s_refresh_query = query;
+}
+
+/* Only SDL's main thread reads the window or its monitor. Check periodically
+ * as well as on moves so an in-place display mode switch is picked up. */
+static void refresh_display(SDL_Window *window)
+{
+    int display = SDL_GetWindowDisplayIndex(window);
+    SDL_DisplayMode mode;
+    double period = s_refresh_query ? s_refresh_query(window) : 0.;
+    if (!(period >= 0.001 && period <= 0.1)) {
+        if (display < 0 || SDL_GetCurrentDisplayMode(display, &mode) != 0 ||
+            mode.refresh_rate < 10 || mode.refresh_rate > 1000)
+            return;
+        period = 1. / mode.refresh_rate;
+    }
+    uint64_t ns = (uint64_t)(period * 1e9 + .5);
+    if (__atomic_exchange_n(&s_display_ns, ns, __ATOMIC_RELAXED) != ns)
+        fprintf(stderr, "  [FBWIN] display %d refresh %.3f Hz\n", display, 1. / period);
+}
+
+unsigned xbox_FramebufferDisplayRate(void)
+{
+    uint64_t ns = __atomic_load_n(&s_display_ns, __ATOMIC_RELAXED);
+    return ns ? (unsigned)((1000000000ull + ns / 2) / ns) : 0;
+}
+
+int xbox_FramebufferVSync(void)
+{
+    return __atomic_load_n(&s_vsync, __ATOMIC_RELAXED);
+}
+
+static void change_vsync(void *context)
+{
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    int enabled = *(int *)context;
+    if (SDL_RenderSetVSync(s_renderer, enabled) == 0)
+        __atomic_store_n(&s_vsync, enabled, __ATOMIC_RELAXED);
+    else
+        fprintf(stderr, "  [FBWIN] Cannot change VSync: %s\n", SDL_GetError());
+#else
+    (void)context;
+#endif
+}
+
+int xbox_FramebufferSetVSync(int enabled)
+{
+    return xbox_HostWindowCall(change_vsync, &enabled) && xbox_FramebufferVSync() == enabled;
+}
+
+void xbox_FramebufferSetPicture(int smooth, unsigned gamma_tenths, unsigned contrast_percent)
+{
+    __atomic_store_n(&s_smooth, smooth, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_picture, (gamma_tenths << 8) | contrast_percent, __ATOMIC_RELAXED);
+}
+
+/* SDL synchronizes presentation. The executor is a separate producer, so
+ * bound its rate to the same display interval to avoid rendering throwaway
+ * frames. Keep the fractional period (e.g. 59.94 Hz) throughout. */
+static void pace(void)
+{
+    static uint64_t next, previous_step;
+    unsigned rate = __atomic_load_n(&s_rate, __ATOMIC_RELAXED);
+    uint64_t step = rate ? 1000000000ull / rate : __atomic_load_n(&s_display_ns, __ATOMIC_RELAXED);
+    if (step != previous_step) {
+        next = 0;
+        previous_step = step;
+    }
+    if (!step) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+    if (now < next) {
+        struct timespec delay = {0, (long)(next - now)};
+        nanosleep(&delay, NULL);
+    }
+    if (now > next + step) next = now;
+    next += step;
+}
+
+/* Only adjust the outgoing copy. Render-to-texture passes read the original. */
+static void adjust_picture(uint8_t *data, size_t bytes)
+{
+    static unsigned last;
+    static uint8_t lut[256];
+    unsigned setting = __atomic_load_n(&s_picture, __ATOMIC_RELAXED);
+    if (setting == ((10u << 8) | 100u)) return;
+    if (last != setting) {
+        double exponent = 10. / (setting >> 8);
+        double contrast = (setting & 255) / 100.;
+        for (unsigned i = 0; i < 256; ++i) {
+            double x = (pow(i / 255., exponent) - .5) * contrast + .5;
+            lut[i] = (uint8_t)(255. * fmin(1., fmax(0., x)) + .5);
+        }
+        last = setting;
+    }
+    for (size_t i = 0; i < bytes; i += 4) {
+        data[i] = lut[data[i]];
+        data[i+1] = lut[data[i+1]];
+        data[i+2] = lut[data[i+2]];
+    }
+}
 
 static uint64_t now_ms(void)
 {
@@ -176,6 +293,8 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
             for (uint32_t x = 0; x < FB_W; x++)
                 memcpy(dst + x * bpp, row + (uint32_t)(x * sx) * bpp, bpp);
     }
+    if (bpp == 4) adjust_picture(s->px, need);
+    pace();
     publish(bpp);
 }
 
@@ -232,7 +351,6 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
 
 void xbox_FramebufferWindowFrameStats(uint32_t draws)
 {
-    __atomic_add_fetch(&s_flips, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&s_frame_draws, draws, __ATOMIC_RELAXED);
 }
 
@@ -338,7 +456,9 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     SDL_Renderer *ren;
     SDL_Texture *tex = NULL;
     uint32_t tex_bpp = 0;
-    uint64_t shown_seq = 0, t_title = 0, flips_title = 0;
+    int tex_smooth = -1;
+    uint64_t shown_seq = 0, t_title = 0, presented = 0, last_seq = 0;
+    const int timing = env_on("RECOMP_DISPLAY_TIMING");
     const char *e;
     int vsync, scale, quit = 0, guest_done = 0, dirty = 1;
 
@@ -375,6 +495,11 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     ren = win ? SDL_CreateRenderer(win, -1,
                                    vsync ? SDL_RENDERER_PRESENTVSYNC : 0)
               : NULL;
+    if (win && !ren && vsync) {
+        fprintf(stderr, "  [FBWIN] VSync unavailable: %s\n", SDL_GetError());
+        vsync = 0;
+        ren = SDL_CreateRenderer(win, -1, 0);
+    }
     if (!ren) {
         fprintf(stderr, "  [FBWIN] SDL window/renderer failed (%s); running headless\n",
                 SDL_GetError());
@@ -384,6 +509,9 @@ int xbox_HostWindowMain(int (*guest_main)(void))
         return guest_main();
     }
     SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
+    s_renderer = ren;
+    __atomic_store_n(&s_vsync, vsync, __ATOMIC_RELAXED);
+    refresh_display(win);
     {
         SDL_RendererInfo ri;
         if (SDL_GetRendererInfo(ren, &ri) == 0)
@@ -418,6 +546,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
         return guest_main();
     }
 
+    t_title = now_ms();
     while (!quit && !guest_done) {
         SDL_Event ev;
         uint64_t seq, now;
@@ -432,6 +561,13 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 /* Keys for the pad stand-in, and the window events that
                  * release them; it only reads the event. */
                 xbox_InputSdlEvent(&ev);
+                if (ev.type == SDL_WINDOWEVENT &&
+                    (ev.window.event == SDL_WINDOWEVENT_MOVED ||
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                     ev.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
+#endif
+                     ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
+                    refresh_display(win);
                 if (focus_listener && ev.type == SDL_WINDOWEVENT) {
                     if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focus_listener(1);
                     if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) focus_listener(0);
@@ -492,7 +628,15 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                                         SDL_TEXTUREACCESS_STREAMING,
                                         (int)FB_W, (int)FB_H);
                 tex_bpp = bpp;
+                tex_smooth = -1;
             }
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+            int smooth = __atomic_load_n(&s_smooth, __ATOMIC_RELAXED);
+            if (tex && smooth != tex_smooth) {
+                SDL_SetTextureScaleMode(tex, smooth ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+                tex_smooth = smooth;
+            }
+#endif
             if (tex)
                 SDL_UpdateTexture(tex, NULL, px, (int)pitch);
             dirty = 1;
@@ -504,19 +648,24 @@ int xbox_HostWindowMain(int (*guest_main)(void))
             if (tex)
                 SDL_RenderCopy(ren, tex, NULL, NULL);
             SDL_RenderPresent(ren);
+            if (px && shown_seq) ++presented;
         }
 
         now = now_ms();
         if (now - t_title >= 1000) {
-            uint64_t f = __atomic_load_n(&s_flips, __ATOMIC_RELAXED);
+            refresh_display(win);
             char tb[192];
             snprintf(tb, sizeof tb, "%s | FPS: %.1f | draws: %u", s_title,
-                     t_title ? (double)(f - flips_title) * 1000.0 / (double)(now - t_title)
-                             : 0.0,
+                     (double)presented * 1000.0 / (double)(now - t_title),
                      (unsigned)__atomic_load_n(&s_frame_draws, __ATOMIC_RELAXED));
             SDL_SetWindowTitle(win, tb);
+            if (timing)
+                fprintf(stderr, "  [FBWIN] %llu ms: %llu submitted, %llu presented\n",
+                        (unsigned long long)(now - t_title), (unsigned long long)(shown_seq - last_seq),
+                        (unsigned long long)presented);
+            last_seq = shown_seq;
             t_title = now;
-            flips_title = f;
+            presented = 0;
         }
     }
 
@@ -528,21 +677,15 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     fflush(stdout);
     fflush(stderr);
 
-    /* Window and renderer go first, on this thread as AppKit wants. SDL_Quit
-     * is only safe once nothing else uses SDL: the USB and guest threads read
-     * the game controllers, so with one open SDL stays up and exit()
-     * reclaims it. The main-pump flag stays set, so those threads do not
-     * start calling SDL_GameControllerUpdate while SDL goes down. */
+    /* Only release this window's subsystems. The audio and input threads
+     * can still be using their SDL devices until process exit. */
     if (quit)
         recomp_exit_hook_run("window");
     if (tex)
         SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
-    if (!xbox_InputAnyOpen())
-        SDL_Quit();
-    else
-        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
+    SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
     if (quit)
         exit(0);
     return s_guest_rc;

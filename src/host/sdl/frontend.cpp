@@ -10,6 +10,8 @@
 #include "host/host.h"
 #include "host/profile.h"
 #include "gameplay.h"
+#include "teleport.h"
+#include "input/keyboard.h"
 #include "controller_input.h"
 #include "controller_rumble.h"
 #include "frontend_settings.h"
@@ -30,6 +32,15 @@ uint64_t lastPlayable;
 bool menu, swapSticks, invertX = true, invertY = true;
 int vibration = -1;
 unsigned subtitle = 100;
+gameplay::Teleport teleport;
+int shortcut;
+uint64_t shortcutDeadline;
+constexpr int rates[] = {0, 30, 60, 90, 120};
+int rateIndex;
+bool smooth;
+int gammaTenths = 10, contrast = 100;
+enum { SCALE_FILTER, GAMMA, CONTRAST, PICTURE_ROWS };
+static_assert(int(PICTURE_ROWS) == int(APPEARANCE_ROWS));
 std::array<unsigned, CONTROLLER_BUTTONS> bindings;
 struct Audio {
     int level = 255;
@@ -150,6 +161,20 @@ void recomp_debug_init(const wchar_t *directory) {
     runAway = preference(L"RunAway", 1, 0, 1);
     vibration = preference(L"Vibration", -1, 0, 1);
     subtitle = preference(L"Subtitle", 100, 75, 200);
+    host_default("RECOMP_PRESENT_VSYNC", preference(L"VSync", 1, 0, 1) ? "1" : "0");
+    int rate = preference(L"FrameRate", 0, 0, 120);
+    if (const char *target = std::getenv("RECOMP_TARGET_FPS")) {
+        char *end = nullptr;
+        const long fps = std::strtol(target, &end, 10);
+        if (end != target && !*end && fps >= 0 && fps <= 120) rate = int(fps);
+    }
+    auto found = std::find(std::begin(rates), std::end(rates), rate);
+    rateIndex = found == std::end(rates) ? 0 : int(found - std::begin(rates));
+    xbox_FramebufferSetRate(rates[rateIndex]);
+    smooth = preference(L"Smooth", 0, 0, 1);
+    gammaTenths = preference(L"GammaTenths", 10, 8, 20);
+    contrast = preference(L"Contrast", 100, 80, 120);
+    xbox_FramebufferSetPicture(smooth, gammaTenths, contrast);
     invertX = preference(L"InvertX", 1, 0, 1);
     invertY = preference(L"InvertY", 1, 0, 1);
     swapSticks = preference(L"SwapSticks", 0, 0, 1);
@@ -217,15 +242,20 @@ void ed_rumble_shutdown() { ed_rumble_block(ED_RUMBLE_MENU, 1); }
 
 void recomp_debug_level_begin() {
     lastPlayable = 0;
+    teleport = {};
+    shortcut = 0;
     achievements_level_begin();
     recomp_reset_camera_tilt();
 }
 float recomp_debug_level_step(float step) {
     uint32_t actor = gameplay::playerActor();
-    gameplay::tickChallenges(actor, step, false);
-    if (gameplay::playerHasControl(actor)) {
+    gameplay::tickChallenges(actor, step, teleport.queued());
+    if (teleport.waiting()) return step;
+    gameplay::Teleport::Point position;
+    if (teleport.position(actor, position)) {
         lastPlayable = xbox_HostNowNs();
         gameplay::sampleAchievements(actor);
+        teleport.update(actor, position);
     } else lastPlayable = 0;
     return step;
 }
@@ -255,6 +285,28 @@ void recomp_debug_input(XBOX_INPUT_STATE *state) {
     if (consume == STORY_INPUT_TRANSITION) { pad = {}; return; }
     if (consume & STORY_INPUT_CONSUME_START) pad.wButtons &= ~XBOX_GAMEPAD_START;
     if (consume & STORY_INPUT_CONSUME_ACCEPT) pad.bAnalogButtons[XBOX_BUTTON_A] = 0;
+    static bool wasDown;
+    constexpr unsigned sticks = XBOX_GAMEPAD_LEFT_THUMB | XBOX_GAMEPAD_RIGHT_THUMB;
+    bool down = xbox_FramebufferKeyDown(XBOX_VK_F1) || (pad.wButtons & sticks) == sticks;
+    // The title and options screens accept shortcuts even when they do
+    // not request the special pause-menu input mapping.
+    if (shortcut && xbox_HostNowNs() > shortcutDeadline) shortcut = 0;
+    if (down && !wasDown) {
+        if (recomp_player_controls_active() && !gameplay::cinematicCameraActive())
+            shortcut = MENU_PAUSE_GROOVY;
+        else {
+            auto screen = *gameplay::guest<uint32_t>(TITLE_DATA(0x1634b44));
+            if (menu || screen == 8 || screen == 9) shortcut = MENU_GROOVY;
+        }
+        shortcutDeadline = xbox_HostNowNs() + 1500000000ull;
+    }
+    wasDown = down;
+    if (down || shortcut == MENU_PAUSE_GROOVY) {
+        pad = {};
+        if (shortcut == MENU_PAUSE_GROOVY && gameplay::playerHasControl(gameplay::playerActor()))
+            pad.wButtons |= XBOX_GAMEPAD_START;
+        return;
+    }
     if (!menu && !gameplay::cinematicCameraActive() && recomp_player_controls_active()) remap(pad);
 }
 
@@ -262,12 +314,22 @@ RecompDisplaySize recomp_display_size() { return {640, 480}; }
 int recomp_frontend_widescreen() { return 0; }
 float recomp_frontend_aspect() { return 4.f / 3.f; }
 int recomp_window_mode() { return xbox_FramebufferWindowMode(); }
-unsigned recomp_debug_frame_rate() { return 60; }
+unsigned recomp_debug_frame_rate() {
+    return rates[rateIndex] ? unsigned(rates[rateIndex]) : xbox_FramebufferDisplayRate();
+}
 unsigned recomp_subtitle_percent() { return subtitle; }
 int recomp_controller_prompts() { return 1; }
 int recomp_prompt_style() { return PAD_XBOX; }
 int recomp_remap_icons_active() { return 0; }
 void recomp_native_menu_input(int active) { menu = active != 0; }
+int recomp_teleport_count() { return teleport.count(); }
+const char *recomp_choose_teleport(unsigned index) { return teleport.choose(index); }
+int recomp_take_menu_shortcut(int screen) {
+    if (shortcut == MENU_PAUSE_GROOVY && screen != 0x20) return 0;
+    int result = shortcut;
+    shortcut = 0;
+    return result;
+}
 
 const char *recomp_button_name(unsigned index) {
     static constexpr const char *names[] = {"A","B","X","Y","Black","White","Left trigger","Right trigger",
@@ -304,12 +366,33 @@ void recomp_settings_adjust(int section, int row, int direction) {
         if (row == 5) audio.away = !audio.away;
         applyAudio();
     } else if (section == SETTINGS_DISPLAY) {
+        if (row == DISPLAY_FRAME_RATE) {
+            constexpr int count = int(std::size(rates));
+            rateIndex = (rateIndex + direction + count) % count;
+            xbox_FramebufferSetRate(rates[rateIndex]);
+            save(L"FrameRate", rates[rateIndex]);
+        }
+        if (row == DISPLAY_VSYNC) {
+            const int enabled = !xbox_FramebufferVSync();
+            if (xbox_FramebufferSetVSync(enabled)) save(L"VSync", enabled);
+        }
         if (row == DISPLAY_WINDOW_MODE) xbox_FramebufferRequestWindowMode(!recomp_window_mode());
         if (row == DISPLAY_FOCUS) { runAway = !runAway; applyAudio(); save(L"RunAway", runAway); }
         if (row == DISPLAY_SUBTITLE_SCALE) {
             subtitle = std::clamp(int(subtitle) + 25 * direction, 75, 200);
             save(L"Subtitle", subtitle);
         }
+    } else if (section == SETTINGS_APPEARANCE) {
+        if (row == SCALE_FILTER) { smooth = !smooth; save(L"Smooth", smooth); }
+        if (row == GAMMA) {
+            gammaTenths = std::clamp(gammaTenths + direction, 8, 20);
+            save(L"GammaTenths", gammaTenths);
+        }
+        if (row == CONTRAST) {
+            contrast = std::clamp(contrast + 5 * direction, 80, 120);
+            save(L"Contrast", contrast);
+        }
+        xbox_FramebufferSetPicture(smooth, gammaTenths, contrast);
     } else if (section == SETTINGS_REMAP) {
         if (row == REMAP_INVERT_X) invertX = !invertX;
         if (row == REMAP_INVERT_Y) invertY = !invertY;
@@ -328,13 +411,35 @@ void recomp_settings_adjust(int section, int row, int direction) {
 
 void recomp_settings_label(int section, int row, char *out, size_t size) {
     const char *label = "Unavailable";
-    if (section == SETTINGS_AUDIO) {
+    size = std::min<size_t>(size, 32);
+    if (section == SETTINGS_GROOVY) {
+        static constexpr const char *rows[] = {"Teleport", "Appearance"};
+        static_assert(std::size(rows) == GROOVY_ROWS);
+        if (unsigned(row) < std::size(rows)) label = rows[row];
+    } else if (section == SETTINGS_TELEPORT) {
+        if (unsigned(row) < unsigned(teleport.count())) label = gameplay::Teleport::labels[row];
+    } else if (section == SETTINGS_APPEARANCE) {
+        if (row == SCALE_FILTER) label = smooth ? "Scaling   Smooth" : "Scaling   Sharp";
+        if (row == GAMMA) {
+            std::snprintf(out, size, "Gamma   %d.%d", gammaTenths / 10, gammaTenths % 10);
+            return;
+        }
+        if (row == CONTRAST) {
+            std::snprintf(out, size, "Contrast   %d%%", contrast);
+            return;
+        }
+    } else if (section == SETTINGS_AUDIO) {
         const char *rows[] = {"Master Volume", "FX Volume", "Music Volume", audio.muted ? "Mute   On" : "Mute   Off",
             "Output   System default", audio.away ? "Audio   Keep playing" : "Audio   Mute when away", "Voice   Original"};
         if (unsigned(row) < std::size(rows)) label = rows[row];
     } else if (section == SETTINGS_DISPLAY) {
-        if (row == DISPLAY_RESOLUTION) label = "Resolution   640x480";
-        if (row == DISPLAY_WINDOW_MODE) label = recomp_window_mode() ? "Borderless" : "Windowed";
+        if (row == DISPLAY_FRAME_RATE && rates[rateIndex]) {
+            std::snprintf(out, size, "Frame Rate   %d fps", rates[rateIndex]);
+            return;
+        }
+        if (row == DISPLAY_FRAME_RATE) label = "Frame Rate   Match display";
+        if (row == DISPLAY_VSYNC) label = xbox_FramebufferVSync() ? "VSync   On" : "VSync   Off";
+        if (row == DISPLAY_WINDOW_MODE) label = recomp_window_mode() ? "Window   Borderless" : "Window   Windowed";
         if (row == DISPLAY_FOCUS) label = runAway ? "Game   Keep running" : "Game   Pause when away";
         if (row == DISPLAY_SUBTITLE_SCALE) {
             std::snprintf(out, std::min<size_t>(size, 32), "Subtitle scale   %u%%", subtitle);

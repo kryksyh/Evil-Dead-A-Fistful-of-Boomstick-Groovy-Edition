@@ -5060,7 +5060,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                     param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                     s_gpu.clear_color, 10);
         clear_surface(param);
-        if (param & 0x01)                         /* Z */
+        if ((param & 0x01) && !backend_draws())   /* Backend clears its own Z buffer. */
             zbuf_clear();
         if ((param & 2) && !backend_draws()) {
             uint8_t *st = stencil_current();

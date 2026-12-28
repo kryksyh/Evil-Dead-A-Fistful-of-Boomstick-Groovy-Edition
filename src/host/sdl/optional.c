@@ -43,7 +43,4 @@ int recomp_reference_holds_world(void) { return 0; }
 unsigned recomp_debug_cheats(void) { return 0; }
 enum CodeSound recomp_take_code_sound(void) { return CODE_SILENT; }
 int recomp_test_ash_quip_pressed(void) { return 0; }
-int recomp_take_menu_shortcut(int screen) { return 0; }
-int recomp_teleport_count(void) { return 0; }
-const char *recomp_choose_teleport(unsigned index) { return "Unavailable"; }
 int recomp_frontend_click(float *x, float *y) { return 0; }

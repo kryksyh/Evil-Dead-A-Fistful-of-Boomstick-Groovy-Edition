@@ -1,5 +1,6 @@
 #include "debug_menu.h"
 #include "gameplay.h"
+#include "teleport.h"
 #include "controller_input.h"
 #include "controller_rumble.h"
 #include "cheat_codes.h"
@@ -100,8 +101,7 @@ std::wstring costumeRequirement(AshCostume outfit, const achievements::CostumePr
     default: return {};
     }
 }
-enum class Move { none, recall, start, station };
-using Point = std::array<float, 3>;
+using Point = gameplay::Teleport::Point;
 std::atomic<unsigned> cheats{0}, resolution{2}, frameRate{1};
 std::atomic<bool> fillMovies{false};
 // The town backdrops and visibility sectors were authored for the original lens.
@@ -156,15 +156,13 @@ bool matchesFilter(bool unlocked) {
            unlocked == (achievementFilter == AchievementFilter::unlocked);
 }
 int row = 0;
-bool canResize = false, canPace = false, hasStart = false, hasMark = false, outskirts = false;
+bool canResize = false, canPace = false;
 bool miniMap = false;
 bool audioAway = true, gameAway = true;
 GameMap gameMap;
 bool waitForAcceptRelease = false;
 bool waitForStickCenter = false;
-uint32_t resumeActor = 0;
-Point start{}, mark{};
-Move pending = Move::none;
+gameplay::Teleport teleport;
 uint64_t lastPlayable = 0, previewStart = 0, mapInkStart = 0;
 unsigned revision = 0;
 std::atomic<bool> controllerHints{false};
@@ -2129,23 +2127,11 @@ extern "C" int recomp_show_costumes(void) { return showCostumes.load(); }
 
 extern "C" int recomp_teleport_count() {
     std::lock_guard<std::mutex> lock(guard);
-    return outskirts ? 4 : 3;
+    return teleport.count();
 }
 extern "C" const char *recomp_choose_teleport(unsigned index) {
     std::lock_guard<std::mutex> lock(guard);
-    const uint32_t actor = hasStart && *guest<uint32_t>(0x163d21c) &&
-                           *guest<uint32_t>(0x1634b44) == 0x20 ? playerActor() : 0;
-    if (!actor) return "Load a level to teleport";
-    if (index == 0) {
-        memcpy(mark.data(),guest<float>(actor+0x98),sizeof mark);
-        hasMark = true;
-        return "Bookmark set";
-    }
-    if (index == 1 && !hasMark) return "Set a bookmark first";
-    if (index == 3 && !outskirts) return "Station unavailable";
-    pending = index == 1 ? Move::recall : index == 2 ? Move::start : Move::station;
-    resumeActor = actor;
-    return "Resume to teleport";
+    return teleport.choose(index);
 }
 extern "C" const char *recomp_button_name(unsigned index) {
     if (playStation() && index>=12 && index<16) {
@@ -2220,8 +2206,7 @@ extern "C" void recomp_settings_label(int section, int index, char *out, size_t 
         static_assert(std::size(names)==GROOVY_ROWS);
         name = names[index];
     } else if (section == SETTINGS_TELEPORT) {
-        constexpr const char *names[] = {"Set bookmark here", "Return to bookmark", "Return to load position", "TV station gates"};
-        name = names[index];
+        name = gameplay::Teleport::labels[index];
     } else if (section == SETTINGS_APPEARANCE) {
         switch (index) {
         case APPEARANCE_ART: name="AI + Upscaled Art"; value=enhancedArt.load() ? on : off; break;
@@ -3140,7 +3125,7 @@ extern "C" void recomp_debug_level_begin() {
     closeMuseumExhibit();
     museumYaw=museumPitch=0.f;
     recomp_reset_camera_tilt();
-    lastPlayable = 0; hasStart = hasMark = outskirts = false; pending = Move::none; resumeActor = 0;
+    lastPlayable = 0; teleport = {};
     menuShortcut = 0;
     survivalStatus={};
     storySpellShortcut=false;
@@ -3154,19 +3139,14 @@ extern "C" float recomp_debug_level_step(float step) {
     if (quickReference.load()) return step; // skip portal, challenge clocks and map sampling
     const uint32_t actor = playerActor();
     updatePortal(actor,step);
-    gameplay::tickChallenges(actor,step,pending!=Move::none);
+    gameplay::tickChallenges(actor,step,teleport.queued());
     survivalStatus=survival::counters();
     // The camera can track another actor. Only move Ash with the player
     // camera, in the level loop, outside the title's modal/cinematic states.
-    if (resumeActor && *guest<uint32_t>(0x163d21c)) return step;
-    if (!playerHasControl(actor) || (resumeActor && actor != resumeActor)) {
-        lastPlayable = 0; pending = Move::none; resumeActor = 0; return step;
-    }
-    gameplay::sampleAchievements(actor);
+    if (teleport.waiting()) return step;
     Point position;
-    memcpy(position.data(),guest<float>(actor+0x98),sizeof position);
-    if (!std::all_of(position.begin(),position.end(),[](float x){return std::isfinite(x);}) ||
-        (position[0]==0 && position[2]==0)) { lastPlayable = 0; pending = Move::none; resumeActor = 0; return step; }
+    if (!teleport.position(actor, position)) { lastPlayable = 0; return step; }
+    gameplay::sampleAchievements(actor);
     if (museumReady()) {
         bool syncPosition=true;
         if (!museumAtEntrance) {
@@ -3217,19 +3197,6 @@ extern "C" float recomp_debug_level_step(float step) {
     const float *eye=guest<float>(0x1651da0), *target=guest<float>(0x1651db8);
     gameMap.update(guest<char>(0x163e5a0),position[0],position[2],target[0]-eye[0],target[2]-eye[2]);
     lastPlayable = xbox_HostNowNs();
-    if (!hasStart) {
-        start = position; hasStart = true;
-        constexpr char townPath[] = "MAPS\\BINXMF\\EDMAP1.BIN";
-        outskirts = !_strnicmp(guest<char>(0x163e5a0),townPath,sizeof townPath);
-        ++revision;
-    }
-    if (pending != Move::none) {
-        // The station position is on the street side of the locked gates.
-        Point dest = pending == Move::recall ? mark : pending == Move::start ? start :
-            Point{1506.f,65.27f,1635.f};
-        memcpy(guest<float>(actor+0x88),dest.data(),sizeof dest);
-        memcpy(guest<float>(actor+0x98),dest.data(),sizeof dest);
-        pending = Move::none; resumeActor = 0; ++revision;
-    }
+    if (teleport.update(actor, position)) ++revision;
     return step;
 }

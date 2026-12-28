@@ -15,6 +15,10 @@ extern "C" {
 }
 
 namespace fs = std::filesystem;
+#if defined(__APPLE__)
+bool start_metal_renderer();
+double mac_display_interval(SDL_Window *);
+#endif
 namespace {
 fs::path profile;
 
@@ -83,9 +87,14 @@ int main(int argc, char **argv) try {
         return 1;
     }
     boomstick_defaults();
+#if defined(__APPLE__)
+    xbox_FramebufferSetRefreshQuery(mac_display_interval);
+    if (!std::getenv("RECOMP_SOFTWARE_RENDERER") && !start_metal_renderer())
+        host_default("RECOMP_SOFTWARE_RENDERER", "1");
+#else
     host_default("RECOMP_SOFTWARE_RENDERER", "1");
+#endif
     host_default("RECOMP_ORIGINAL_ASH", "1");
-    host_default("RECOMP_PRESENT_VSYNC", "1");
     struct sigaction action{};
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_SIGINFO;

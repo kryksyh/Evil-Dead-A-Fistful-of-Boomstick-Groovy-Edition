@@ -28,6 +28,8 @@
 #include <setjmp.h>
 #if !defined(_WIN32)
 #include <unistd.h>   /* _exit */
+#include <pthread.h>
+#include <time.h>
 #endif
 
 /* XBE header field offsets (per xboxdevwiki.net/Xbe) */
@@ -1390,6 +1392,10 @@ static void framebuffer_probe_tick(void)
 
 /* The PFB flush kick (NV2A_ACK above), which D3D's KickOff waits on. */
 #define NV2A_ACK_PFB_FLUSH          0x100410u
+#ifndef _WIN32
+static pthread_mutex_t pfb_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pfb_cleared = PTHREAD_COND_INITIALIZER;
+#endif
 /* The vblank's two status bits, which the vblank-ack thread owns. */
 #define NV2A_ACK_PMC_INTR_0         0x000100u
 #define NV2A_ACK_PMC_INTR_PCRTC     (1u << 24)
@@ -1436,6 +1442,12 @@ static void nv2a_ack_busy_bits(int flip_held)
 #ifdef _WIN32
             if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
                 WakeByAddressAll((void *)r);
+#else
+            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH) {
+                pthread_mutex_lock(&pfb_lock);
+                pthread_cond_broadcast(&pfb_cleared);
+                pthread_mutex_unlock(&pfb_lock);
+            }
 #endif
         }
     }
@@ -1448,12 +1460,27 @@ static void nv2a_ack_busy_bits(int flip_held)
 #endif
 void xbox_Nv2aWaitPfbFlush(void)
 {
-#ifdef _WIN32
     if (!g_nv2a_memory) return;
     volatile uint32_t *reg = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
+#ifdef _WIN32
     uint32_t pending = *reg;
     if (pending & 0x10000u)
         WaitOnAddress(reg, &pending, sizeof(pending), 4);
+#else
+    // Pair the recheck with the consumer's signal so we cannot miss an
+    // acknowledgement between the guest's register read and this wait.
+    pthread_mutex_lock(&pfb_lock);
+    if (__atomic_load_n(reg, __ATOMIC_ACQUIRE) & 0x10000u) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 4000000;
+        if (until.tv_nsec >= 1000000000) {
+            until.tv_nsec -= 1000000000;
+            ++until.tv_sec;
+        }
+        pthread_cond_timedwait(&pfb_cleared, &pfb_lock, &until);
+    }
+    pthread_mutex_unlock(&pfb_lock);
 #endif
 }
 

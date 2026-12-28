@@ -81,6 +81,15 @@ int  xbox_HostWindowMain(int (*guest_main)(void));
 int  xbox_HostWindowCall(void (*callback)(void *), void *context);
 int  xbox_FramebufferWindowMode(void);
 void xbox_FramebufferRequestWindowMode(int mode);
+/* Set the optional native display query before opening the window. It runs
+ * on the main thread and returns seconds per refresh, or zero for SDL. */
+struct SDL_Window;
+void xbox_FramebufferSetRefreshQuery(double (*query)(struct SDL_Window *));
+void xbox_FramebufferSetRate(unsigned fps);  /* 0 follows the window's display */
+unsigned xbox_FramebufferDisplayRate(void);
+int xbox_FramebufferVSync(void);
+int xbox_FramebufferSetVSync(int enabled);
+void xbox_FramebufferSetPicture(int smooth, unsigned gamma_tenths, unsigned contrast_percent);
 #endif
 
 #endif /* BURNOUT3_VIDEO_PLAYER_H */
