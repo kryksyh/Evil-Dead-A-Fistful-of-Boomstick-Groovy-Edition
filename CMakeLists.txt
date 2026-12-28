@@ -24,6 +24,8 @@ elseif(UNIX)
     # SDL presents the guest framebuffer on either path.
     set(XBOXRECOMP_BUILD_D3D8 OFF)
     find_package(SDL2 REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 else()
     message(FATAL_ERROR "Unsupported Boomstick host")
 endif()
@@ -112,6 +114,10 @@ set(GAME_SOURCES
     src/ash_forelock.cpp
     src/ash_sword.cpp
     src/ash_voice.cpp
+    src/costume_preview.cpp
+    src/game_map.cpp
+    src/map_plan.cpp
+    src/town_backdrop.cpp
     src/ashley_voice.cpp
     src/ash_mouth.cpp
     src/dialogue_audio.cpp
@@ -131,13 +137,10 @@ if(WIN32)
         src/host/windows/entry.c
         src/host/windows/profile.cpp
         src/host/windows/audio.cpp
-        src/game_map.cpp
         src/notebook_ink.cpp
-        src/map_plan.cpp
         src/museum_gallery.cpp
         src/museum_entrance.cpp
         src/crystal_lake.cpp
-        src/costume_preview.cpp
         src/debug_menu.cpp
         src/debug_menu_art.cpp
         src/intro_movie.c
@@ -148,7 +151,6 @@ if(WIN32)
         src/wardrobe_vortex.cpp
         src/survival_walls.cpp
         src/ui_textures.cpp
-        src/town_backdrop.cpp
         src/controller_input.cpp
         src/controller_rumble.cpp
     )
@@ -157,6 +159,8 @@ else()
         src/host/sdl/entry.cpp
         src/host/sdl/profile.cpp
         src/host/sdl/frontend.cpp
+        src/host/sdl/scene.cpp
+        src/host/sdl/movies.cpp
         src/host/sdl/optional.c
     )
 endif()
@@ -178,9 +182,9 @@ endif()
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
 if(APPLE)
     enable_language(OBJCXX)
-    target_sources(${PROJECT_NAME} PRIVATE src/host/macos/metal.mm src/host/macos/display.mm)
+    target_sources(${PROJECT_NAME} PRIVATE src/host/macos/metal.mm src/host/macos/display.mm src/host/macos/dialog.mm)
     set_target_properties(${PROJECT_NAME} PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
-    set_source_files_properties(src/host/macos/metal.mm src/host/macos/display.mm
+    set_source_files_properties(src/host/macos/metal.mm src/host/macos/display.mm src/host/macos/dialog.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Metal" "-framework Foundation" "-framework AppKit")
 endif()
@@ -188,12 +192,12 @@ if(TITLE_GERMANY)
     target_compile_definitions(${PROJECT_NAME} PRIVATE BOOMSTICK_GERMANY)
 endif()
 if(NOT WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2 PkgConfig::AV)
     # The generated code aliases guest RAM through several scalar types.
     target_compile_options(${PROJECT_NAME} PRIVATE -fno-strict-aliasing -fwrapv)
 endif()
 
-if(WIN32 AND NOT BOOMSTICK_HOST_ONLY)
+if((WIN32 OR APPLE) AND NOT BOOMSTICK_HOST_ONLY)
 # Bake world-space fixture positions from the installed campaign and arcade maps.
 set(STAGE_MAPS "")
 foreach(index RANGE 1 6)
@@ -282,7 +286,7 @@ if(Python3_Interpreter_FOUND AND EXISTS "${ASH_MODEL}")
             list(APPEND WARDROBE_ART_OUTPUTS "${DETAIL_BANK}")
 
             set(MUSEUM_LEVEL "${CMAKE_CURRENT_SOURCE_DIR}/game/Maps/BINXMF/EDMap3.XMF")
-            if(EXISTS "${MUSEUM_LEVEL}")
+            if(WIN32 AND EXISTS "${MUSEUM_LEVEL}")
                 set(GALLERY_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_museum_gallery.py")
                 set(GALLERY_BANK "${CMAKE_CURRENT_SOURCE_DIR}/media/museum/gallery.bin")
                 file(GLOB GALLERY_PRINTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/game/gfx/dvd/GAL?_??.xmf")
@@ -309,6 +313,9 @@ if(Python3_Interpreter_FOUND AND EXISTS "${ASH_MODEL}")
     endif()
 endif()
 
+endif() # Common disc data and wardrobe
+
+if(WIN32 AND NOT BOOMSTICK_HOST_ONLY)
 # The optional arcade fight keeps its animations and UV layout in either art mode.
 set(BOSS_TEXTURE "${CMAKE_CURRENT_SOURCE_DIR}/game/ANM/Textures/JasonTex.XMF")
 set(CROWD_TEXTURE "${CMAKE_CURRENT_SOURCE_DIR}/game/ANM/Textures/CrowdTex.xmf")

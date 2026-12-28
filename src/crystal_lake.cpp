@@ -18,12 +18,6 @@ extern "C" {
 ptrdiff_t xbox_GetMemoryOffset(void);
 }
 
-bool CrystalLakeHeader::valid() const {
-    return !std::memcmp(magic,"CLK4",4) && vertices>0 && vertices<=500000 && indices>0 &&
-           indices<=1500000 && indices%3==0 && planLines<=2048 && signWidth==256 &&
-           signHeight==288 && materialSide==1024;
-}
-
 // The two actors still move through native collision. Only the pursuit heading
 // needs a route when the player puts a solid object between them.
 namespace {

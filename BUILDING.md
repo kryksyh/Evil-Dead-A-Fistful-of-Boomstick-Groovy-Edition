@@ -4,17 +4,18 @@ Groovy Edition is an unofficial, AI-assisted Windows x64 recompilation of the or
 
 ## Native macOS build
 
-This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. SDL presents the 640×480 framebuffer in a resizable window at twice that size by default. The app loads the original disc assets from the checkout. Keep the app in its build directory.
+The Apple Silicon build uses Metal for NV2A rendering and SDL2 for the window, input, audio and presentation. FFmpeg decodes the installed disc movies in place. The app loads game files and locally generated artwork from the checkout. Keep the app in its build directory.
 
-**Build status.** The Russian localization reaches the main menu on Apple Silicon. SDL displays Russian text and the menu highlights Новая игра (New Game). Gameplay remains unverified. The German revision builds but exits during the DVD check. Both translations report two fallback call stubs and 12 unimplemented instruction sites. The U.S. translation and Linux build remain unverified on this branch.
+**Build status.** The Russian localization reaches playable Story Mode on Apple Silicon. The German revision builds but exits during the DVD check. Both translations report two fallback call stubs and 12 unimplemented instruction sites. The U.S. translation and Linux build remain unverified on this branch.
 
 ### Prepare a Mac
 
-Install the Xcode Command Line Tools and make sure CMake 3.20 or later, Python 3.13, SDL2 and OpenSSL are available. With Homebrew, the dependencies can be installed with `brew install cmake python@3.13 sdl2 openssl`. From the checkout root, create the local translation environment.
+Install the Xcode Command Line Tools. From the checkout root, install the build dependencies and prepare a local Python environment. Keep `media/costumes`, `media/crystal-lake` and `tools/wardrobe_art` in any sparse checkout. They supply the wardrobe, voice and texture inputs.
 
 ```sh
+brew install cmake python@3.13 sdl2 openssl pkgconf ffmpeg
 python3.13 -m venv .venv
-.venv/bin/python -m pip install capstone==5.0.7
+.venv/bin/python -m pip install capstone==5.0.7 numpy pillow
 ```
 
 ### Import and build
@@ -53,14 +54,17 @@ cmake --build build-host --parallel 4
 ### Controls and current limits
 
 - Use an SDL game controller or the keyboard. Arrows control the D-pad. WASD and IJKL move the two sticks. Z, X, C and V correspond to A, B, X and Y. Enter is Start, Backspace is Back, and 1 and 3 are the triggers.
-- Set `RECOMP_FULLSCREEN=1` for borderless fullscreen or `RECOMP_WINDOW_SCALE=1` for a 640×480 window. SDL chooses the default audio output. The in-game settings support volume, focus, vibration, subtitle scale and controls.
-- Saves, settings and emulated disk images use the SDL preference directory for `xboxrecomp/Boomstick` under `~/Library/Application Support` on macOS. Set `RECOMP_SAVE_DIR` to choose a different writable directory.
-- Movies are skipped. The Windows launcher, Direct3D enhancements, frame interpolation, custom costumes, bonus art, museum, map overlay, cheat magazine and teleport tools are unavailable. Achievements and Survival rewards use native dialogs.
-- The platform entry points and storage backends are in `src/host/windows` and `src/host/sdl`. Shared Xbox startup stays in `src/main.c`. The SDL host's optional feature stubs are in `src/host/sdl/optional.c`.
+- Press **F1** or click both sticks to open **Groovy Menu**. **Appearance** includes upscaled art, costume visibility, enhanced lighting, scaling, gamma and contrast. **Teleport** can store a bookmark and return to it during a level.
+- **Options → Display** defaults to **Balanced** (1080p), **VSync On** and **Match display**. The presenter reads the current monitor's refresh interval and follows the window when it moves. The title bar reports frames actually presented. Set `RECOMP_DISPLAY_TIMING=1` for per-second counts. Use **Low** (720p) or **Original** (640×480) for lighter GPU workloads. **Ultra** selects 2160p. Manual changes to resolution, lighting, art, FXAA, filtering or reflections select **Custom**.
+- Display also controls window mode, frame limits, field of view, subtitle size, background gameplay and movie framing. **Fit** preserves the whole movie and **Fill** crops it to the window. Press **X** or **Enter** to skip a movie. Set `RECOMP_MOVIES=0` to skip all disc movies on launch.
+- **Audio** includes output device, focus behavior and Ashley voice selection. The voice setting applies to the Ashley outfit. **Controller** includes remapping and automatic, Xbox or PlayStation prompts. **Extras → Costumes** previews the wardrobe and shows each unlock condition. **Pause → Options** toggles the mini-map. **Pause → Map** opens the full map.
+- Saves, `Boomstick-SDL.ini` and emulated disk images use the SDL preference directory for `xboxrecomp/Boomstick` under `~/Library/Application Support`. Set `RECOMP_SAVE_DIR` to choose a different writable directory.
+- For troubleshooting, `RECOMP_SOFTWARE_RENDERER=1` selects the original 640×480 CPU renderer. Metal graphics enhancements require the default renderer. The Mac app uses native panels for costumes, the map, achievements, codes and Survival rewards. The Windows launcher, museum, Crystal Lake expansion, wardrobe portal animation and frame interpolation are separate features outside the current Mac port.
+- Platform entry points and storage backends live in `src/host/windows` and `src/host/sdl`. Apple-specific Metal and AppKit code lives in `src/host/macos`. Shared Xbox startup stays in `src/main.c`.
 
 ### Linux build path
 
-The same Python setup command selects the SDL backend on Linux with a C11/C++17 compiler, SDL2 development headers and OpenSSL development headers. The expected output is `build-native/evil_dead_recomp`. Linux verification is pending.
+The same Python setup command selects the SDL backend on Linux with a C11/C++17 compiler, SDL2, OpenSSL, pkg-config and FFmpeg development libraries (libavformat, libavcodec and libavutil). The expected output is `build-native/evil_dead_recomp`. Linux verification is pending.
 
 ## Windows player download
 

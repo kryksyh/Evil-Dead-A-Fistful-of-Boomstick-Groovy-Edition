@@ -1,7 +1,15 @@
+#ifndef _WIN32
+#include <strings.h>
+#define _stricmp strcasecmp
+#define _strnicmp strncasecmp
+#endif
 #include "game_map.h"
 #include "crystal_lake.h"
 #include "platform/host_time.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
+#include "title_revision.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,17 +25,22 @@ template<class T> const T *guest(uint32_t address) {
 }
 bool readable(uint32_t address,size_t size) {
     if (!address || !size || size>0xffffffffu-address) return false;
+#ifndef _WIN32
+    // The runtime maps the Xbox's contiguous 64 MiB RAM at this guest alias.
+    return address>=0x80000000u && address<0x84000000u && size<=0x84000000u-address;
+#else
     auto p=reinterpret_cast<uintptr_t>(guest<char>(address));
     MEMORY_BASIC_INFORMATION info{};
     return VirtualQuery(reinterpret_cast<void *>(p),&info,sizeof info) &&
         info.State==MEM_COMMIT && !(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)) &&
         size<=uintptr_t(info.BaseAddress)+info.RegionSize-p;
+#endif
 }
 struct Node {float x,y,z;uint32_t links;uint16_t count,flags;};
 static_assert(sizeof(Node)==20);
 const Node *navigationNodes(unsigned &count) {
-    count=*guest<uint32_t>(0x16d5f0);
-    const auto base=*guest<uint32_t>(0x1620bec);
+    count=*guest<uint32_t>(TITLE_DATA(0x16d5f0));
+    const auto base=*guest<uint32_t>(TITLE_DATA(0x1620bec));
     return count && count<=32000 && readable(base,count*sizeof(Node)) ? guest<Node>(base) : nullptr;
 }
 std::wstring levelName(const char *path,const wchar_t *&marginNote) {
@@ -150,7 +163,7 @@ void GameMap::loadLandmarks(const char *path) {
     if (!_stricmp(path,"MAPS\\BINXMF\\EDMAP1.BIN")) places=outskirts;
     if (!_stricmp(path,"MAPS\\BINXMF\\EDMAP2.BIN")) places=downtown;
     if (!places) return;
-    auto world=*guest<uint32_t>(0x16d5e4);
+    auto world=*guest<uint32_t>(TITLE_DATA(0x16d5e4));
     if (!readable(world,0x48)) return;
     unsigned count=*guest<uint32_t>(world+0x18),base=*guest<uint32_t>(world+0x44);
     if (count>65535 || !readable(base,count*32)) return;
@@ -185,7 +198,7 @@ void GameMap::sampleMarkers(const char *path) {
     // The pickup manager uses states 1/2 for available items and 3/4 after contact.
     // Its ammo handler subtracts 100. Save tokens increment inventory slot 67.
     for (unsigned i=0;i<100;++i) {
-        uint32_t slot=0x1620e24+i*0x104, state=*guest<uint32_t>(slot);
+        uint32_t slot=TITLE_DATA(0x1620e24)+i*0x104, state=*guest<uint32_t>(slot);
         if (state!=1 && state!=2) continue;
         unsigned id=*guest<uint16_t>(slot+0xec);
         if (id!=367 && (id<100 || id>=200)) continue;
@@ -194,7 +207,7 @@ void GameMap::sampleMarkers(const char *path) {
     // The chainsaw collision handler at 0x24125 accepts material flags 0x44
     // and sets bit 1 when it cuts the barrier. Read the same live colliders,
     // including those restored by a save or switched by a mission script.
-    auto world=*guest<uint32_t>(0x16d5e4);
+    auto world=*guest<uint32_t>(TITLE_DATA(0x16d5e4));
     if (!readable(world,0x40)) return;
     unsigned count=*guest<uint32_t>(world+0x10),base=*guest<uint32_t>(world+0x3c);
     if (count>65535 || !readable(base,count*36)) return;
@@ -323,7 +336,9 @@ void GameMap::loadWalls(const char *level) {
     std::string path(level,strnlen(level,80));
     if(path.size()<5 || path.find("..")!=std::string::npos || _strnicmp(path.c_str(),"MAPS",4)) return;
     path.replace(path.size()-3,3,"XMF");
-    std::ifstream file("game/"+path,std::ios::binary);
+    auto diskPath=path;
+    std::replace(diskPath.begin(),diskPath.end(),'\\','/');
+    std::ifstream file("game/"+diskPath,std::ios::binary);
     std::array<uint32_t,11> h{};
     if (!file.read(reinterpret_cast<char *>(h.data()),sizeof h) || h[0]!=0x33464d58 ||
         h[2]>20000 || h[6]>32*1024*1024 || h[6]<4+76*h[2]) return;

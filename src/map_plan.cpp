@@ -1,3 +1,8 @@
+#ifndef _WIN32
+#include <strings.h>
+#define _stricmp strcasecmp
+#define _strnicmp strncasecmp
+#endif
 #include "map_plan.h"
 #include <algorithm>
 #include <array>
@@ -79,7 +84,9 @@ void MapPlan::load(const char *level,float &x0,float &z0,float &x1,float &z1) {
     if (path.size()<6 || _strnicmp(path.c_str(),"MAPS",4) || path.find("..")!=std::string::npos) return;
     std::replace(path.begin(),path.end(),'/','\\');
     path.replace(path.size()-3,3,"XMF");
-    std::ifstream file("game/"+path,std::ios::binary|std::ios::ate);
+    auto diskPath=path;
+    std::replace(diskPath.begin(),diskPath.end(),'\\','/');
+    std::ifstream file("game/"+diskPath,std::ios::binary|std::ios::ate);
     auto length=file.tellg();
     if (length<44 || length>96*1024*1024) return;
     Scene s;s.data.resize(static_cast<size_t>(length));file.seekg(0);

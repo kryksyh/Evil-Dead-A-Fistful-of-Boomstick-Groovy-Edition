@@ -269,6 +269,14 @@ static SDL_GameController *controller_for_port_locked(DWORD port)
     return g_controller_connected[port] ? controller : NULL;
 }
 
+int xbox_InputControllerType(void)
+{
+    SDL_LockJoysticks();
+    int type = g_pads[0] ? SDL_GameControllerGetType(g_pads[0]) : SDL_CONTROLLER_TYPE_UNKNOWN;
+    SDL_UnlockJoysticks();
+    return type;
+}
+
 /* Whether any controller is open: SDL must stay up for it at shutdown. */
 int xbox_InputAnyOpen(void)
 {

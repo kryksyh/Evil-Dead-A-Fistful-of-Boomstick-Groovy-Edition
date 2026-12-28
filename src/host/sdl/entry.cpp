@@ -89,12 +89,13 @@ int main(int argc, char **argv) try {
     boomstick_defaults();
 #if defined(__APPLE__)
     xbox_FramebufferSetRefreshQuery(mac_display_interval);
-    if (!std::getenv("RECOMP_SOFTWARE_RENDERER") && !start_metal_renderer())
-        host_default("RECOMP_SOFTWARE_RENDERER", "1");
+    const char *software = std::getenv("RECOMP_SOFTWARE_RENDERER");
+    const bool metal = (!software || !*software || *software == '0') && start_metal_renderer();
+    if (!metal) setenv("RECOMP_SOFTWARE_RENDERER", "1", 1);
+    recomp_debug_enable_video(metal);
 #else
     host_default("RECOMP_SOFTWARE_RENDERER", "1");
 #endif
-    host_default("RECOMP_ORIGINAL_ASH", "1");
     struct sigaction action{};
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_SIGINFO;

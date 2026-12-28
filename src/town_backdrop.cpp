@@ -1,6 +1,6 @@
 #include <cstddef>
 #include "town_backdrop.h"
-#include "stage_lighting.h"
+void register_stage_lights(const void *graphics, uint32_t bytes, uint32_t base);
 extern "C"
 {
 #include "kernel/nv2a_vsh_interp.h"

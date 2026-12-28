@@ -89,6 +89,16 @@ void xbox_FramebufferSetRate(unsigned fps);  /* 0 follows the window's display *
 unsigned xbox_FramebufferDisplayRate(void);
 int xbox_FramebufferVSync(void);
 int xbox_FramebufferSetVSync(int enabled);
+/* The executor can stage a native-resolution BGRA frame before the next flip.
+ * The window takes ownership on publish, just as for a copied guest surface. */
+unsigned xbox_FramebufferBackSlot(void); /* index in [0, 3) */
+void xbox_FramebufferStageHostFrame(uint8_t *bgra, uint32_t width, uint32_t height);
+void xbox_FramebufferMovieVisible(int visible);
+void xbox_FramebufferSetOverlay(void (*draw)(uint32_t *, int, int));
+unsigned xbox_FramebufferClientExtent(void);
+int xbox_FramebufferTakeClick(float *x, float *y);
+struct SDL_Renderer;
+struct SDL_Renderer *xbox_FramebufferRenderer(void); /* main thread callbacks only */
 void xbox_FramebufferSetPicture(int smooth, unsigned gamma_tenths, unsigned contrast_percent);
 #endif
 

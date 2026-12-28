@@ -60,9 +60,9 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
 /* ── Handoff: three slots, one each for writer, reader and the ready frame ── */
 
 struct fb_slot {
-    uint8_t *px;
+    uint8_t *px, *host;
     size_t   cap;
-    uint32_t bpp;
+    uint32_t bpp, width, height;
 };
 
 /* What the window takes from SDL, and gives back on every way out. */
@@ -85,6 +85,21 @@ static unsigned s_rate;
 static uint64_t s_display_ns;
 static double (*s_refresh_query)(SDL_Window *);
 static SDL_Renderer *s_renderer;
+static int s_movie;
+void xbox_FramebufferMovieVisible(int visible) { s_movie = visible; }
+static unsigned s_extent, s_click;
+static void (*s_overlay)(uint32_t *, int, int);
+SDL_Renderer *xbox_FramebufferRenderer(void) { return s_renderer; }
+void xbox_FramebufferSetOverlay(void (*draw)(uint32_t *, int, int)) { s_overlay = draw; }
+unsigned xbox_FramebufferClientExtent(void) { return __atomic_load_n(&s_extent, __ATOMIC_RELAXED); }
+int xbox_FramebufferTakeClick(float *x, float *y)
+{
+    unsigned hit = __atomic_exchange_n(&s_click, 0, __ATOMIC_RELAXED);
+    if (!hit) return 0;
+    *x = (hit & 65535) / 65535.f;
+    *y = (hit >> 16) / 65535.f;
+    return 1;
+}
 static int s_vsync;
 static int s_smooth;
 static unsigned s_picture = (10u << 8) | 100u;
@@ -103,6 +118,9 @@ void xbox_FramebufferSetRefreshQuery(double (*query)(SDL_Window *))
  * as well as on moves so an in-place display mode switch is picked up. */
 static void refresh_display(SDL_Window *window)
 {
+    int width, height;
+    SDL_GetWindowSize(window, &width, &height);
+    __atomic_store_n(&s_extent, (unsigned)width | ((unsigned)height << 16), __ATOMIC_RELAXED);
     int display = SDL_GetWindowDisplayIndex(window);
     SDL_DisplayMode mode;
     double period = s_refresh_query ? s_refresh_query(window) : 0.;
@@ -258,6 +276,28 @@ static void publish(uint32_t bpp)
     }
 }
 
+unsigned xbox_FramebufferBackSlot(void) { return (unsigned)s_back; }
+
+void xbox_FramebufferStageHostFrame(uint8_t *bgra, uint32_t width, uint32_t height)
+{
+    struct fb_slot *s = &s_slot[s_back];
+    s->host = bgra;
+    s->width = width;
+    s->height = height;
+}
+
+static void finish_frame(struct fb_slot *s, uint32_t bpp)
+{
+    if (bpp == 4) {
+        uint8_t *pixels = s->host ? s->host : s->px;
+        adjust_picture(pixels, (size_t)s->width * s->height * bpp);
+        if (s_overlay) s_overlay((uint32_t *)pixels, s->width, s->height);
+    }
+    pace();
+    publish(bpp);
+    s_slot[s_back].host = NULL;
+}
+
 static void present_copy(uint32_t fb_va, uint32_t pitch)
 {
     struct fb_slot *s = &s_slot[s_back];
@@ -267,6 +307,12 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
     float sy = s_scale * s_aa_y;
     size_t need;
 
+    if (s->host) {
+        finish_frame(s, 4);
+        return;
+    }
+    s->width = FB_W;
+    s->height = FB_H;
     static uint32_t last_pitch;
     if (last_pitch != pitch) {
         fprintf(stderr, "  [FBWIN] surface 0x%08X pitch=%u bpp=%u sample=%.2fx%.2f\n",
@@ -293,9 +339,7 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
             for (uint32_t x = 0; x < FB_W; x++)
                 memcpy(dst + x * bpp, row + (uint32_t)(x * sx) * bpp, bpp);
     }
-    if (bpp == 4) adjust_picture(s->px, need);
-    pace();
-    publish(bpp);
+    finish_frame(s, bpp);
 }
 
 /* Called by the pushbuffer executor when the title flips. */
@@ -435,7 +479,7 @@ static int start_guest(void)
 /* The guest requests changes. Only the process main thread touches the window. */
 static SDL_atomic_t window_mode;
 int xbox_FramebufferWindowMode(void) { return SDL_AtomicGet(&window_mode); }
-void xbox_FramebufferRequestWindowMode(int mode) { SDL_AtomicSet(&window_mode, mode != 0); }
+void xbox_FramebufferRequestWindowMode(int mode) { SDL_AtomicSet(&window_mode, mode >= 0 && mode <= 2 ? mode : 0); }
 
 static void (*focus_listener)(int);
 
@@ -455,8 +499,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     SDL_Window *win;
     SDL_Renderer *ren;
     SDL_Texture *tex = NULL;
-    uint32_t tex_bpp = 0;
-    int tex_smooth = -1;
+    uint32_t tex_bpp = 0, tex_width = 0, tex_height = 0;
+    int tex_smooth = -1, movie_title = 0;
     uint64_t shown_seq = 0, t_title = 0, presented = 0, last_seq = 0;
     const int timing = env_on("RECOMP_DISPLAY_TIMING");
     const char *e;
@@ -484,10 +528,10 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     }
     /* Honor the same fullscreen environment setting as the Windows presenter. */
     Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-    int fullscreen = env_on("RECOMP_FULLSCREEN");
+    int fullscreen = getenv("RECOMP_FULLSCREEN") ? env_on("RECOMP_FULLSCREEN") : xbox_FramebufferWindowMode();
     xbox_FramebufferRequestWindowMode(fullscreen);
     if (fullscreen)
-        window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        window_flags |= fullscreen == 2 ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_FULLSCREEN_DESKTOP;
 
     win = SDL_CreateWindow(s_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                            (int)FB_W * scale, (int)FB_H * scale,
@@ -551,7 +595,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
         SDL_Event ev;
         uint64_t seq, now;
         const uint8_t *px = NULL;
-        uint32_t bpp = 0, pitch = 0;
+        uint32_t bpp = 0, pitch = 0, width = FB_W, height = FB_H;
 
         /* Before the first flip, poll at the display rate: the window then
          * reads the display surface itself. After, the flip's event wakes
@@ -561,6 +605,14 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 /* Keys for the pad stand-in, and the window events that
                  * release them; it only reads the event. */
                 xbox_InputSdlEvent(&ev);
+                if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                    int w, h;
+                    SDL_RenderGetLogicalSize(ren, &w, &h);
+                    if (w && h && ev.button.x >= 0 && ev.button.y >= 0 && ev.button.x < w && ev.button.y < h) {
+                        unsigned x = ev.button.x * 65535u / w, y = ev.button.y * 65535u / h;
+                        __atomic_store_n(&s_click, x | (y << 16), __ATOMIC_RELAXED);
+                    }
+                }
                 if (ev.type == SDL_WINDOWEVENT &&
                     (ev.window.event == SDL_WINDOWEVENT_MOVED ||
 #if SDL_VERSION_ATLEAST(2, 0, 18)
@@ -576,8 +628,15 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                     quit = 1;
                 else if (ev.type == s_call_event) {
                     struct window_call *call = ev.user.data1;
+                    uint64_t entered = now_ms();
                     call->callback(call->context);
                     SDL_SemPost(call->done);
+                    /* Exclude waits in modal native panels from the frame counter. */
+                    if (now_ms() - entered > 100) {
+                        t_title = now_ms();
+                        presented = 0;
+                        last_seq = shown_seq;
+                    }
                 }
                 else if (ev.type == s_guest_done_event)
                     guest_done = 1;
@@ -590,9 +649,20 @@ int xbox_HostWindowMain(int (*guest_main)(void))
             } while (SDL_PollEvent(&ev));
         }
 
+        if (s_movie) {
+            if (!movie_title) SDL_SetWindowTitle(win, s_title);
+            movie_title = 1;
+            continue;
+        }
+        if (movie_title) {
+            movie_title = 0;
+            t_title = now_ms();
+            presented = 0;
+            last_seq = shown_seq;
+        }
         int requested = xbox_FramebufferWindowMode();
         if (requested != fullscreen) {
-            if (SDL_SetWindowFullscreen(win, requested ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0)
+            if (SDL_SetWindowFullscreen(win, requested == 2 ? SDL_WINDOW_FULLSCREEN : requested ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0)
                 fullscreen = requested;
             else
                 xbox_FramebufferRequestWindowMode(fullscreen);
@@ -609,9 +679,11 @@ int xbox_HostWindowMain(int (*guest_main)(void))
 
         if (seq != shown_seq) {
             shown_seq = seq;
-            px = s_slot[s_front].px;
+            px = s_slot[s_front].host ? s_slot[s_front].host : s_slot[s_front].px;
             bpp = s_slot[s_front].bpp;
-            pitch = FB_W * bpp;
+            width = s_slot[s_front].width;
+            height = s_slot[s_front].height;
+            pitch = width * bpp;
         } else if (!shown_seq && s_fb_va && s_fb_pitch) {
             /* No flip yet: the display surface, as the GDI window reads it. */
             bpp = s_fb_pitch / FB_W;
@@ -620,13 +692,18 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 px = (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
         }
         if (px) {
-            if (!tex || bpp != tex_bpp) {
+            if (!tex || bpp != tex_bpp || width != tex_width || height != tex_height) {
+                if (timing) fprintf(stderr, "  [FBWIN] presenting %ux%u\n", width, height);
+                tex_width = width;
+                tex_height = height;
+                SDL_RenderSetLogicalSize(ren, width, height);
                 if (tex)
                     SDL_DestroyTexture(tex);
-                tex = SDL_CreateTexture(ren, bpp == 4 ? SDL_PIXELFORMAT_RGB888
+                tex = SDL_CreateTexture(ren, bpp == 4 ? SDL_PIXELFORMAT_BGRA32
                                                       : SDL_PIXELFORMAT_RGB565,
                                         SDL_TEXTUREACCESS_STREAMING,
-                                        (int)FB_W, (int)FB_H);
+                                        (int)width, (int)height);
+                if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
                 tex_bpp = bpp;
                 tex_smooth = -1;
             }
@@ -686,8 +763,13 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
-    if (quit)
-        exit(0);
+    if (quit) {
+        /* Guest worker threads are still live. Running static destructors
+         * here races the executor's texture and pipeline caches. Required
+         * host cleanup already ran through recomp_exit_hook_run above. */
+        fflush(NULL);
+        _Exit(0);
+    }
     return s_guest_rc;
 }
 

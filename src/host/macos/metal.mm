@@ -12,9 +12,21 @@
 #include <map>
 #include <vector>
 #include "material.h"
+#include "host/sdl/scene.h"
+#include "host/sdl/dialog.h"
+#include "remap_icons.h"
+#include "art_catalog.h"
+#include "controller_input.h"
+#include "pad_art.h"
+#include "debug_menu.h"
+#include "frontend_settings.h"
+#include "town_backdrop.h"
+#include "wardrobe_detail.h"
+#include "ash_textures.h"
 #include "d3d/d3d8_swizzle.h"
 extern "C" {
 #include "kernel/nv2a_backend.h"
+#include "video_player.h"
 }
 
 namespace {
@@ -25,7 +37,7 @@ static_assert(sizeof(Nv2aVertex) == 100 && offsetof(Nv2aVertex, texcoord) == 32)
 static_assert(sizeof(Nv2aCombiner) == 54 * sizeof(uint32_t));
 struct PixelState {
     Nv2aCombiner regs;
-    uint32_t fog, alphaFunc, alphaRef, combiners;
+    uint32_t fog, alphaFunc, alphaRef, combiners, enhance, finish;
 };
 
 using Texture = id<MTLTexture>;
@@ -37,29 +49,44 @@ constexpr auto depthFormat = MTLPixelFormatDepth32Float_Stencil8;
 id<MTLDevice> device;
 id<MTLCommandQueue> queue;
 id<MTLFunction> vertexShader, pixelShader, simpleShader;
-id<MTLCommandBuffer> commands;
+id<MTLCommandBuffer> commands, uploads;
+Pipeline resolve;
+id<MTLComputePipelineState> enlarge;
+id<MTLBuffer> sceneBuffer, emptyScene;
+const host::Scene *boundScene;
+host::View view;
+RecompDisplaySize output;
+lighting::Camera camera;
+bool validCamera;
+uint64_t viewFrame = ~uint64_t(0);
+static_assert(offsetof(host::Scene, grid) == sizeof(lighting::Rig));
 id<MTLRenderCommandEncoder> encoder;
+// Match SDL's three presentation slots. A buffer is reused only after
+// the window has released that slot, including during a resolution switch.
+id<MTLBuffer> scanout[3], readback;
 id<MTLBuffer> vertices;
 NSUInteger cursor;
-Texture white, currentColor, currentDepth;
+Texture white, currentColor, currentDepth, previous, resolved, nativeCopy;
 uint64_t frame;
 
 struct Surface {
     Texture image;
-    uint32_t pitch, bpp;
+    uint32_t pitch, bpp, width, height;
     uint64_t lastUse;
 };
 struct Image {
     Texture image;
+    unsigned finish;
+    UiSprite sprite;
     std::vector<uint8_t> bytes;
     std::array<uint8_t, 1024> palette;
     uint64_t lastUse;
 };
 std::map<uint32_t, Surface> colors, depths;
-std::map<std::array<uint32_t, 6>, Image> images;
+std::map<std::array<uint32_t, 7>, Image> images;
 std::map<std::array<uint32_t, 6>, Pipeline> pipelines;
 std::map<std::array<uint32_t, 8>, Depth> depthStates;
-std::map<std::array<uint32_t, 4>, Sampler> samplers;
+std::map<std::array<uint32_t, 5>, Sampler> samplers;
 
 MTLBlendFactor blend(unsigned f, bool alpha) {
     switch (f) {
@@ -157,36 +184,142 @@ MTLSamplerAddressMode address(unsigned mode) {
     return MTLSamplerAddressModeClampToEdge;
 }
 
-Sampler sampler(const Nv2aTexture *t) {
+Sampler sampler(const Nv2aTexture *t, unsigned filtering) {
     unsigned u = t ? t->addr_u : 3, v = t ? t->addr_v : 3;
     unsigned min = t ? (t->filter >> 16) & 255 : 0, mag = t ? (t->filter >> 24) & 15 : 0;
-    auto &cached = samplers[{u, v, min, mag}];
+    auto &cached = samplers[{u, v, min, mag, filtering}];
     if (!cached) {
         auto *d = [MTLSamplerDescriptor new];
         d.sAddressMode = address(u);
         d.tAddressMode = address(v);
         d.minFilter = (min == 2 || min == 4 || min == 6) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
         d.magFilter = mag == 2 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        if (filtering > 1) {
+            d.minFilter = d.magFilter = MTLSamplerMinMagFilterLinear;
+            d.mipFilter = MTLSamplerMipFilterLinear;
+            d.maxAnisotropy = filtering;
+        }
         cached = [device newSamplerStateWithDescriptor:d];
     }
     return cached;
 }
 
-Texture texture(unsigned w, unsigned h, bool target, bool depth = false) {
+Texture texture(unsigned w, unsigned h, bool target, bool depth = false, bool mips = false, bool write = false) {
     auto *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depth ? depthFormat : colorFormat
-        width:w height:h mipmapped:NO];
+        width:w height:h mipmapped:mips];
     d.storageMode = depth ? MTLStorageModePrivate : MTLStorageModeShared;
     d.usage = !target ? MTLTextureUsageShaderRead : depth ? MTLTextureUsageRenderTarget :
         MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    if (write) d.usage |= MTLTextureUsageShaderWrite;
     return [device newTextureWithDescriptor:d];
 }
 
-Texture image(const Nv2aTexture *t) {
+Texture uploadArtwork(Image &item, const Nv2aTexture &t, const uint8_t *raw, uint32_t bytes,
+                      const uint8_t *palette, bool world) {
+    bool enhance = recomp_enhanced_art();
+    unsigned w = t.width, h = t.height;
+    const auto *record = enhance && palette && w == h && t.color == 0x0b
+        ? wardrobe_detail::bank().match(w, raw, bytes, palette) : nullptr;
+    const auto *detail = record ? wardrobe_detail::bank().get(record->slot) : nullptr;
+    std::vector<uint32_t> pixels;
+    bool magnify = false;
+    item.finish = 0;
+    item.sprite = UiSprite::other;
+    if (detail) {
+        w = h = detail->size;
+    } else {
+        pixels.resize(size_t(w) * h);
+        if (!nv2a_backend_decode_texture(&t, pixels.data())) return nil;
+        if (is_town_sedan_atlas(t)) {
+            item.finish = 1;
+            if (enhance) {
+                uint32_t *base = pixels.data();
+                paint_town_sedan_roof(&base, 1);
+            }
+        }
+        if (enhance && w == 128 && h == 128 && bytes == 16384 && palette && ash_textures::identify(raw, palette)) {
+            pixels = ash_textures::magnify(pixels.data());
+            w = h = 256;
+        } else if (!world && bytes >= 16 && w <= 1024 && h <= 1024) {
+            using namespace artwork_catalog;
+            const auto &catalog = artwork();
+            auto group = catalog.find({w,h,t.color,bytes,fingerprint(raw,16)});
+            if (group != catalog.end()) {
+                uint64_t hash = fingerprint(raw,bytes);
+                if (palette) hash = fingerprint(palette,1024,hash);
+                auto match = group->second.find(hash);
+                if (match != group->second.end()) {
+                    const auto &art = match->second;
+                    item.sprite = art.sprite;
+                    if (art.tag == "stic" && w == 64 && h == 64 && palette && recomp_remap_icons_active()) {
+                        w = h = REMAP_ATLAS_SIDE;
+                        pixels.assign(w*h,0);
+                        host::button_atlas(pixels.data(),recomp_prompt_style() >= PAD_DS4,host::pause_prompts());
+                    } else if (art.face >= 0 && recomp_prompt_style() >= PAD_DS4) {
+                        w = h = pad_art::side;
+                        pixels.resize(w*h);
+                        pad_art::face(pixels.data(), art.face);
+                    } else magnify = enhance && art.sprite != UiSprite::fog && art.sprite != UiSprite::autumnLeaf;
+                }
+            }
+        }
+    }
+    auto hash = [](const uint8_t *data, unsigned count) {
+        uint32_t value = 2166136261u;
+        for (unsigned i=0; i<count; ++i) value = (value ^ data[i]) * 16777619u;
+        return value;
+    };
+    if (palette && t.width == t.height) {
+        if (t.width == 64 && !memcmp(palette,"\x35\x2a\x21\xff\x59\x4a\x3d\xff",8)) item.finish = 2;
+        if (t.width == 512 && hash(palette,1024)==0xc1ec25f6u) item.finish = 3;
+        const auto *marker = palette + 254*4;
+        if ((t.width==128 || t.width==256 || t.width==512) &&
+            !memcmp(marker+1,"\x43\x47\xff\x4e\x48\x53\xff",7) && marker[0]>=5 && marker[0]<=9)
+            item.finish = marker[0];
+    }
+    if (t.color == 0x0c && t.width == 128 && t.height == 128 && bytes >= 256 &&
+        hash(raw,256) == 0x11d2976bu) item.finish = 4;
+
+    bool mip = world && recomp_texture_filtering() > 1 && (w > 1 || h > 1);
+    Texture result = texture(w, h, false, false, mip);
+    if (!result) return nil;
+    [result replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0
+                withBytes:(detail ? detail->pixels.data() : pixels.data()) bytesPerRow:w * 4];
+    if (magnify) {
+        Texture dst = texture(2*w, 2*h, false, false, false, true);
+        if (dst) {
+            if (!uploads) uploads = [queue commandBuffer];
+            auto compute = [uploads computeCommandEncoder];
+            [compute setComputePipelineState:enlarge];
+            [compute setTexture:result atIndex:0];
+            [compute setTexture:dst atIndex:1];
+            [compute dispatchThreadgroups:MTLSizeMake((2*w+7)/8,(2*h+7)/8,1)
+                    threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+            [compute endEncoding];
+            result = dst;
+        }
+    } else if (mip) {
+        if (!uploads) uploads = [queue commandBuffer];
+        auto blit = [uploads blitCommandEncoder];
+        [blit generateMipmapsForTexture:result];
+        [blit endEncoding];
+    }
+    return result;
+}
+
+Texture image(const Nv2aTexture *t, bool world, Image *&info) {
     if (!t || !t->width || !t->height || t->width > 4096 || t->height > 4096) return white;
     auto rt = colors.find(t->offset);
     if (rt != colors.end() && rt->second.image != currentColor && rt->second.lastUse + 2 >= frame)
         return rt->second.image;
-    auto &item = images[{t->offset, t->width, t->height, t->pitch, t->color, t->palette}];
+    unsigned mode = recomp_enhanced_art() | (world << 1) | ((world && recomp_texture_filtering()>1) << 2);
+    if (t->width == t->height && (t->width == 32 || t->width == 64)) {
+        if (recomp_prompt_style() >= PAD_DS4) mode |= 8;
+        if (t->width == 64 && recomp_remap_icons_active()) mode |= 16;
+        if (t->width == 64 && host::pause_prompts()) mode |= 32;
+    }
+    auto &item = images[{t->offset, t->width, t->height, t->pitch, t->color, t->palette, mode}];
+    info = &item;
     // The title submits individual glyphs and particles from the same
     // atlas. Validate tiled assets once per frame. Recheck linear surfaces
     // and palettes on every use because the title updates them in place.
@@ -206,12 +339,8 @@ Texture image(const Nv2aTexture *t) {
 
     // Allocate on change. Earlier commands may still reference the previous
     // version of a texture at this same guest address.
-    std::vector<uint32_t> pixels(size_t(t->width) * t->height);
-    if (!nv2a_backend_decode_texture(t, pixels.data())) return white;
-    Texture result = texture(t->width, t->height, false);
+    Texture result = uploadArtwork(item, *t, src, size, palette, world);
     if (!result) return white;
-    [result replaceRegion:MTLRegionMake2D(0, 0, t->width, t->height) mipmapLevel:0
-                withBytes:pixels.data() bytesPerRow:t->width * 4];
     item.bytes.assign(src, src + size);
     if (palette) std::memcpy(item.palette.data(), palette, item.palette.size());
     item.image = result;
@@ -219,21 +348,56 @@ Texture image(const Nv2aTexture *t) {
     return result;
 }
 
+void setView(const Nv2aSurface &s) {
+    if (viewFrame != frame) {
+        viewFrame = frame;
+        view = host::capture_view();
+        output = recomp_display_size();
+        if (view.scene && view.scene != boundScene) {
+            sceneBuffer = [device newBufferWithBytes:view.scene length:sizeof(host::Scene)
+                                            options:MTLResourceStorageModeShared];
+            boundScene = view.scene;
+        }
+    }
+    const bool full = s.width == 640 && s.height == 480;
+    const auto &p = view.camera.projection;
+    const auto &v = view.camera.view;
+    const float sx = 2.f * s.aa_sx * p[0] / s.width, sy = -2.f * s.aa_sy * p[5] / s.height;
+    validCamera = full && view.scene && sceneBuffer && sx>.05f && sx<100.f && sy>.05f && sy<100.f && p[11]==1;
+    if (validCamera) {
+        for (int i=0; i<3; ++i) {
+            camera.right[i]=v[4*i]/sx;
+            camera.up[i]=v[4*i+1]/sy;
+            camera.forward[i]=v[4*i+2];
+        }
+        float *axes[]={camera.right,camera.up,camera.forward};
+        for (int i=0; i<3; ++i) axes[i][3]=-(v[4*i]*v[12]+v[4*i+1]*v[13]+v[4*i+2]*v[14]);
+        camera.raster[0]=2.f/output.width;
+        camera.raster[1]=-2.f/output.height;
+        camera.raster[2]=-1.f;
+        camera.raster[3]=1.f;
+    }
+}
+
 bool beginPass(const Nv2aSurface &s, const Nv2aRenderState &r,
                uint32_t clear = 0, uint32_t argb = 0, uint32_t z = 0) {
     if (!s.color_va || !s.width || !s.height || s.width > 4096 || s.height > 4096) return false;
+    if (viewFrame != frame) setView(s);
+    const auto size = s.width == 640 && s.height == 480 ? output : RecompDisplaySize{s.width,s.height};
     auto &color = colors[s.color_va];
     auto &depth = depths[r.zeta_va];
-    if (!color.image || color.image.width != s.width || color.image.height != s.height) {
-        color.image = texture(s.width, s.height, true);
+    if (!color.image || color.image.width != size.width || color.image.height != size.height) {
+        color.image = texture(size.width, size.height, true);
         clear |= 0xf0;
     }
-    if (!depth.image || depth.image.width != s.width || depth.image.height != s.height) {
-        depth.image = texture(s.width, s.height, true, true);
+    if (!depth.image || depth.image.width != size.width || depth.image.height != size.height) {
+        depth.image = texture(size.width, size.height, true, true);
         if (!(clear & 1)) z |= 0xffffff00;
         clear |= 3;
     }
     if (!color.image || !depth.image) return false;
+    color.width = s.width;
+    color.height = s.height;
     color.bpp = s.bytes_per_pixel;
     color.pitch = s.pitch;
     color.lastUse = depth.lastUse = frame;
@@ -258,6 +422,10 @@ bool beginPass(const Nv2aSurface &s, const Nv2aRenderState &r,
     pass.stencilAttachment.storeAction = MTLStoreActionStore;
     pass.stencilAttachment.clearStencil = z & 255;
     encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    setView(s);
+    [encoder setFragmentBytes:&camera length:sizeof(camera) atIndex:1];
+    [encoder setFragmentBuffer:(validCamera ? sceneBuffer : emptyScene) offset:0 atIndex:2];
+    [encoder setFragmentTexture:(previous ?: white) atIndex:4];
     return encoder != nil;
 }
 
@@ -267,7 +435,7 @@ void clearSurface(const Nv2aSurface *s, const Nv2aRenderState *r, uint32_t flags
     }
 }
 
-void draw(const Nv2aSurface *s, const Nv2aBatch *b) {
+void drawBatch(const Nv2aSurface *s, const Nv2aBatch *b) {
     @autoreleasepool {
         const auto &r = *b->state;
         if (!b->count || (r.cull_enable && r.cull_face == 0x408) || !beginPass(*s, r)) return;
@@ -297,9 +465,8 @@ void draw(const Nv2aSurface *s, const Nv2aBatch *b) {
         std::memcpy(static_cast<uint8_t *>(vertices.contents) + cursor, b->vertices, bytes);
         [encoder setVertexBuffer:vertices offset:cursor atIndex:0];
         cursor += (bytes + 15) & ~NSUInteger(15);
-        const float scale[] = {2.f / s->width, 2.f / s->height,
-            ((s->format >> 4) & 15) == 1 ? 1.f / 65535 : 1.f / 16777215, 0};
-        [encoder setVertexBytes:scale length:sizeof(scale) atIndex:1];
+        const bool world = r.depth_test_enable && b->vertices[0].rhw != 1.f;
+        const unsigned filter = world && r.depth_write ? recomp_texture_filtering() : 1;
         PixelState p{};
         if (b->combiner) p.regs = *b->combiner;
         else p.regs.stage_program = b->texture ? 1 : 0;
@@ -307,31 +474,76 @@ void draw(const Nv2aSurface *s, const Nv2aBatch *b) {
         p.fog = b->fog_color;
         p.alphaFunc = r.alpha_test_enable ? r.alpha_func : 0;
         p.alphaRef = r.alpha_ref & 255;
-        [encoder setFragmentBytes:&p length:sizeof(p) atIndex:0];
+        p.enhance = validCamera && world && r.depth_write && recomp_enhanced_lighting();
+        float xScale = 1.f;
         for (unsigned i = 0; i < (simple ? 1u : 4u); ++i) {
             const auto *t = ((p.regs.stage_program >> (5*i)) & 31) ? b->stages[i] : nullptr;
-            [encoder setFragmentTexture:image(t) atIndex:i];
-            [encoder setFragmentSamplerState:sampler(t) atIndex:i];
+            Image *info = nullptr;
+            [encoder setFragmentTexture:image(t, world, info) atIndex:i];
+            [encoder setFragmentSamplerState:sampler(t, filter) atIndex:i];
+            if (!i && info) {
+                if (validCamera && world && r.depth_write && previous && recomp_debug_reflections())
+                    p.finish = info->finish;
+                if (!world && b->vertices[0].z == 0 && info->sprite != UiSprite::fog &&
+                    info->sprite != UiSprite::galleryFrame && s->width == 640 && s->height == 480 &&
+                    output.width*9 > output.height*16)
+                    xScale = (output.height*16.f)/(output.width*9.f);
+            }
         }
+        const float scale[] = {2.f / s->width, 2.f / s->height,
+            ((s->format >> 4) & 15) == 1 ? 1.f / 65535 : 1.f / 16777215, xScale};
+        [encoder setVertexBytes:scale length:sizeof(scale) atIndex:1];
+        [encoder setFragmentBytes:&p length:sizeof(p) atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:b->count];
     }
 }
 
-void copyFrame(uint32_t va, const Surface &s) {
-    const NSUInteger w = s.image.width, h = s.image.height;
-    if ((s.bpp != 4 && s.bpp != 2) || s.pitch < w * s.bpp) return;
+void draw(const Nv2aSurface *s, const Nv2aBatch *b) {
+    drawBatch(s,b);
+    draw_town_backdrop(*s, *b, unsigned(frame), drawBatch);
+}
+
+Texture screenPass(Texture src, Texture __strong &dst, unsigned w, unsigned h, unsigned aa) {
+    if (!dst || dst.width != w || dst.height != h) dst = texture(w,h,true);
+    if (!dst) return nil;
+    auto *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    auto *a = pass.colorAttachments[0];
+    a.texture = dst;
+    a.loadAction = MTLLoadActionDontCare;
+    a.storeAction = MTLStoreActionStore;
+    auto enc = [commands renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:resolve];
+    [enc setFragmentTexture:src atIndex:0];
+    [enc setFragmentBytes:&aa length:sizeof(aa) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    return dst;
+}
+
+id<MTLBuffer> transfer(Texture src, id<MTLBuffer> __strong &buffer) {
+    const NSUInteger bytes = src.width * src.height * 4;
+    if (!buffer || buffer.length < bytes)
+        buffer = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    auto blit = [commands blitCommandEncoder];
+    [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+               sourceSize:MTLSizeMake(src.width,src.height,1) toBuffer:buffer destinationOffset:0
+   destinationBytesPerRow:src.width*4 destinationBytesPerImage:bytes];
+    [blit endEncoding];
+    return buffer;
+}
+
+void copyFrame(uint32_t va, const Surface &s, const uint32_t *pixels) {
+    const NSUInteger w = s.width, h = s.height;
+    if (!pixels || (s.bpp != 4 && s.bpp != 2) || s.pitch < w * s.bpp) return;
     auto *dst = nv2a_backend_surface_memory(va, (h - 1) * s.pitch + w * s.bpp);
     if (!dst) return;
-    auto region = MTLRegionMake2D(0, 0, w, h);
-    if (s.bpp == 4) {
-        [s.image getBytes:dst bytesPerRow:s.pitch fromRegion:region mipmapLevel:0];
-    } else {
-        std::vector<uint32_t> pixels(w * h);
-        [s.image getBytes:pixels.data() bytesPerRow:w * 4 fromRegion:region mipmapLevel:0];
-        for (NSUInteger y = 0; y < h; ++y) {
+    for (NSUInteger y=0; y<h; ++y) {
+        if (s.bpp == 4) std::memcpy(dst + y * s.pitch, pixels + y*w, w*4);
+        else {
             auto *row = reinterpret_cast<uint16_t *>(dst + y * s.pitch);
-            for (NSUInteger x = 0; x < w; ++x) {
-                uint32_t c = pixels[y*w + x];
+            for (NSUInteger x=0; x<w; ++x) {
+                uint32_t c = pixels[y*w+x];
                 row[x] = ((c >> 8) & 0xf800) | ((c >> 5) & 0x7e0) | ((c >> 3) & 31);
             }
         }
@@ -342,12 +554,43 @@ void syncFrame() {
     @autoreleasepool {
         [encoder endEncoding];
         encoder = nil;
+        // Submit texture preparation before draws that reference the same resources.
+        [uploads commit];
+        uploads = nil;
+        auto it = colors.find(nv2a_backend_scanout_address());
+        Texture screen = nil, guest = nil;
+        if (commands && it != colors.end()) {
+            const auto &s = it->second;
+            screen = s.image;
+            if (recomp_debug_antialias()) {
+                auto aa = screenPass(screen, resolved, screen.width, screen.height, 1);
+                if (aa) screen = aa;
+            }
+            guest = screen;
+            if (screen.width != s.width || screen.height != s.height)
+                guest = screenPass(screen,nativeCopy,s.width,s.height,0);
+            if (recomp_debug_reflections() && view.scene) {
+                if (!previous || previous.width != screen.width || previous.height != screen.height)
+                    previous = texture(screen.width,screen.height,false);
+                if (previous) {
+                    auto blit = [commands blitCommandEncoder];
+                    [blit copyFromTexture:screen toTexture:previous];
+                    [blit endEncoding];
+                }
+            } else previous = nil;
+        }
+        auto full = screen ? transfer(screen, scanout[xbox_FramebufferBackSlot()]) : nil;
+        auto retail = guest && guest != screen ? transfer(guest,readback) : full;
         [commands commit];
         [commands waitUntilCompleted];
         if (commands.status == MTLCommandBufferStatusError)
             std::fprintf(stderr, "[Metal] Frame error: %s\n", commands.error.localizedDescription.UTF8String);
-        auto it = colors.find(nv2a_backend_scanout_address());
-        if (it != colors.end()) copyFrame(it->first, it->second);
+        else if (screen) {
+            // The guest never receives more bytes than its original surface holds.
+            copyFrame(it->first, it->second, static_cast<const uint32_t *>(retail.contents));
+            if (full) xbox_FramebufferStageHostFrame(static_cast<uint8_t *>(full.contents),
+                                                    screen.width,screen.height);
+        }
         commands = nil;
         currentColor = currentDepth = nil;
         cursor = 0;
@@ -389,10 +632,19 @@ bool start_metal_renderer() {
         vertexShader = [library newFunctionWithName:@"transform"];
         pixelShader = [library newFunctionWithName:@"shade"];
         simpleShader = [library newFunctionWithName:@"shadeSingle"];
+        if (library) {
+            auto *post = [MTLRenderPipelineDescriptor new];
+            post.vertexFunction = [library newFunctionWithName:@"screenTriangle"];
+            post.fragmentFunction = [library newFunctionWithName:@"resolve"];
+            post.colorAttachments[0].pixelFormat = colorFormat;
+            resolve = [device newRenderPipelineStateWithDescriptor:post error:&error];
+            enlarge = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"enlarge"] error:&error];
+        }
+        emptyScene = [device newBufferWithLength:sizeof(host::Scene) options:MTLResourceStorageModeShared];
         white = texture(1, 1, false);
         Nv2aRenderState initial{};
         initial.color_mask = 0x01010101;
-        if (!queue || !vertexShader || !pixelShader || !simpleShader || !white ||
+        if (!queue || !resolve || !enlarge || !emptyScene || !vertexShader || !pixelShader || !simpleShader || !white ||
             !pipeline(initial, false) || !pipeline(initial, true)) {
             std::fprintf(stderr, "[Metal] Using CPU renderer: %s\n",
                 error ? error.localizedDescription.UTF8String : "device or pipeline unavailable");

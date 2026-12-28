@@ -39,6 +39,20 @@
 #define SDLA_NUM_BUFS_MAX        8
 
 static SDL_AudioDeviceID g_dev;
+static SDL_atomic_t next_device;
+static SDL_AudioSpec output_format;
+
+/* Open first so a missing or disconnected output cannot silence the mixer.
+ * Only the audio writer retires a playing device, between streamed buffers. */
+int xa2_select_output(const char *name)
+{
+    if (!output_format.freq) return 0;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(name && *name ? name : NULL, 0, &output_format, NULL, 0);
+    if (!dev) return 0;
+    SDL_AudioDeviceID old = SDL_AtomicSet(&next_device, (int)dev);
+    if (old) SDL_CloseAudioDevice(old);
+    return 1;
+}
 static SDL_atomic_t g_gain = { SDL_MIX_MAXVOLUME };
 
 void xa2_set_gain(float gain)
@@ -119,7 +133,10 @@ int xa2_init(void)
 
     /* No format changes allowed: the mixer's 48 kHz s16 stereo is what the
      * queue takes, and SDL converts for the device if it has to. */
-    g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    output_format = want;
+    const char *output = getenv("RECOMP_AUDIO_OUTPUT");
+    g_dev = SDL_OpenAudioDevice(output && *output ? output : NULL, 0, &want, &have, 0);
+    if (!g_dev && output && *output) g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (g_dev == 0) {
         fprintf(stderr, "[SDL2] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
         if (g_audio_opened) { SDL_QuitSubSystem(SDL_INIT_AUDIO); g_audio_opened = 0; }
@@ -153,6 +170,8 @@ int xa2_init(void)
 void xa2_shutdown(void)
 {
     if (g_dev) {
+        SDL_AudioDeviceID pending = SDL_AtomicSet(&next_device, 0);
+        if (pending) SDL_CloseAudioDevice(pending);
         SDL_PauseAudioDevice(g_dev, 1);
         SDL_ClearQueuedAudio(g_dev);
         SDL_CloseAudioDevice(g_dev);
@@ -179,6 +198,13 @@ int xa2_is_active(void)
 int xa2_submit_samples(const int16_t *samples, int num_samples)
 {
     if (!g_initialized || !g_dev || num_samples <= 0) return 0;
+    SDL_AudioDeviceID dev = SDL_AtomicSet(&next_device, 0);
+    if (dev) {
+        SDL_AudioDeviceID old = g_dev;
+        g_dev = dev;
+        SDL_PauseAudioDevice(g_dev, 0);
+        SDL_CloseAudioDevice(old);
+    }
     const int gain = SDL_AtomicGet(&g_gain);
     int16_t scaled[256 * SDLA_CHANNELS];
     for (int offset = 0; offset < num_samples; ) {

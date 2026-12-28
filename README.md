@@ -1,6 +1,6 @@
 # Evil Dead A Fistful of Boomstick: Groovy Edition
 
-**Experimental Apple Silicon port.** The [macOS build](BUILDING.md#native-macos-build) reaches the main menu with the listed Russian localization. The German revision exits during the DVD check. The U.S. revision is recognized and awaits launch verification. The Windows instructions below describe the upstream release.
+**Apple Silicon port.** The [macOS build](BUILDING.md#native-macos-build) runs the Russian localization in Story Mode with Metal, native disc movie playback and display-matched VSync. Open the Groovy Menu with **F1** or both stick clicks. The German revision exits during the DVD check. The U.S. revision is recognized and awaits launch verification. The Windows instructions below describe the upstream release.
 
 I started this project because I wanted to play A Fistful of Boomstick on PC and have it feel as good as it possibly could.
 

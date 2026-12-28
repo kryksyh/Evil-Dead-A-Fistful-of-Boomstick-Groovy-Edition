@@ -28,6 +28,7 @@ vertex Varyings transform(uint index [[vertex_id]], device const Vertex *vertice
     float w = p.w == 0.f ? 1.f : 1.f / p.w;
     Varyings o;
     o.position = float4(p.x * scale.x - 1.f, 1.f - p.y * scale.y, saturate(p.z * scale.z), 1.f) * w;
+    o.position.x *= scale.w;
     o.diffuse = unpackColor(v.diffuse);
     o.specular = unpackColor(v.specular);
     o.t0 = v.tc[0]; o.t1 = v.tc[1]; o.t2 = v.tc[2]; o.t3 = v.tc[3];
@@ -39,7 +40,7 @@ vertex Varyings transform(uint index [[vertex_id]], device const Vertex *vertice
 struct PixelState {
     uint rgbIn[8], alphaIn[8], rgbOut[8], alphaOut[8], factor0[8], factor1[8];
     uint final0, final1, finalC0, finalC1, control, program;
-    uint fog, alphaFunc, alphaRef, combiners;
+    uint fog, alphaFunc, alphaRef, combiners, enhance, finish;
 };
 
 float4 readStage(uint mode, texture2d<float> tex, sampler smp, float4 q) {
@@ -97,7 +98,63 @@ bool alphaPass(uint fn, uint a, uint ref) {
 }
 
 // Single-stage title materials do not need the 16-register interpreter.
+// Same layout as lighting::Rig, with the grid of one-based indices appended.
+struct Fixture { float4 positionRadius, colorCone; };
+struct Rig {
+    Fixture lights[255];
+    float4 ambient, key, direction, mist, effects, grid;
+    uchar cells[96*96][16];
+};
+struct Camera { float4 right, up, forward, raster, depth; };
+float4 finishSurface(float4 result, float4 position, constant PixelState &p,
+                     constant Camera &cam, device const Rig &rig, texture2d<float> previous) {
+    if (!p.enhance && !p.finish) return result;
+    float2 uv = position.xy * float2(cam.raster.x, -cam.raster.y) * .5f;
+    float2 ndc = position.xy * cam.raster.xy + cam.raster.zw;
+    float3 eye = float3(cam.right.w, cam.up.w, cam.forward.w);
+    float3 ray = cam.forward.xyz + cam.right.xyz * ndc.x + cam.up.xyz * ndc.y;
+    float3 point = eye + ray / max(.000001f, position.w);
+    float3 n = cross(dfdx(point), dfdy(point));
+    n *= rsqrt(max(dot(n,n), 1.e-20f));
+    float3 view = -normalize(ray);
+    if (dot(n, view) < 0.f) n = -n;
+    if (p.enhance) {
+        float3 light = rig.ambient.rgb + rig.ambient.w * n.y +
+            rig.key.rgb * saturate(dot(n,rig.direction.xyz));
+        int2 cell = int2(floor((point.xz - rig.grid.xy) * rig.grid.z));
+        if (all(cell >= 0) && all(cell < 96)) {
+            for (int i=0; i<16; ++i) {
+                uint id = rig.cells[cell.y*96 + cell.x][i];
+                if (!id) break;
+                Fixture lamp = rig.lights[id-1];
+                float3 delta = lamp.positionRadius.xyz - point;
+                float d2 = max(dot(delta,delta), .0001f);
+                float attenuation = saturate(1.f - d2 / (lamp.positionRadius.w * lamp.positionRadius.w));
+                float3 l = delta * rsqrt(d2);
+                float cone = mix(1.f, saturate(l.y * 1.6f), saturate(lamp.colorCone.w));
+                light += lamp.colorCone.rgb * cone * attenuation * attenuation * (.25f + .75f*saturate(dot(n,l)));
+            }
+        }
+        result.rgb *= light;
+        result.rgb = mix(result.rgb, rig.mist.rgb, rig.mist.w * saturate(length(eye-point)/400.f));
+    }
+    if (p.finish) {
+        constexpr sampler env(filter::linear, address::clamp_to_edge);
+        float3 reflected = reflect(-view, n);
+        float2 shift = float2(dot(reflected,cam.right.xyz), -dot(reflected,cam.up.xyz));
+        float3 mirror = previous.sample(env, clamp(uv + .26f * shift,.01f,.99f)).rgb;
+        float fresnel = powr(saturate(1.f-dot(n,view)), 4.f);
+        float shine = p.finish >= 5 ? .34f : .15f;
+        float3 tint = p.finish == 6 || p.finish == 9 ? float3(1.f,.81f,.43f) : float3(1.f);
+        result.rgb = mix(result.rgb, mirror * tint, shine * (.45f + .55f*fresnel));
+        result.rgb += tint * shine * powr(saturate(dot(reflected, float3(-.4f,.8f,.44f))), 24.f);
+    }
+    return result;
+}
+
 fragment float4 shadeSingle(Varyings v [[stage_in]], constant PixelState &p [[buffer(0)]],
+                      constant Camera &cam [[buffer(1)]], device const Rig &rig [[buffer(2)]],
+                      texture2d<float> previous [[texture(4)]],
                             texture2d<float> image [[texture(0)]], sampler smp [[sampler(0)]]) {
     float4 texel = p.program ? readStage(1, image, smp, v.t0) : float4(1.f);
     float4 result;
@@ -112,10 +169,12 @@ fragment float4 shadeSingle(Varyings v [[stage_in]], constant PixelState &p [[bu
     }
     result = saturate(result);
     if (!alphaPass(p.alphaFunc, uint(result.a * 255.f + .5f), p.alphaRef)) discard_fragment();
-    return result;
+    return finishSurface(result,v.position,p,cam,rig,previous);
 }
 
 fragment float4 shade(Varyings v [[stage_in]], constant PixelState &p [[buffer(0)]],
+                      constant Camera &cam [[buffer(1)]], device const Rig &rig [[buffer(2)]],
+                      texture2d<float> previous [[texture(4)]],
                       array<texture2d<float>, 4> images [[texture(0)]],
                       array<sampler, 4> filters [[sampler(0)]]) {
     float4 r[16] = {};
@@ -166,6 +225,49 @@ fragment float4 shade(Varyings v [[stage_in]], constant PixelState &p [[buffer(0
     }
     result = saturate(result);
     if (!alphaPass(p.alphaFunc, uint(result.a * 255.f + .5f), p.alphaRef)) discard_fragment();
-    return result;
+    return finishSurface(result,v.position,p,cam,rig,previous);
+}
+
+struct Screen { float4 position [[position]]; float2 uv; };
+vertex Screen screenTriangle(uint id [[vertex_id]]) {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return {float4(uv * float2(2,-2) + float2(-1,1), 0, 1), uv};
+}
+float luma(float3 c) { return dot(c,float3(.299f,.587f,.114f)); }
+fragment float4 resolve(Screen s [[stage_in]], texture2d<float> src [[texture(0)]],
+                        constant uint &aa [[buffer(0)]]) {
+    constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
+    float4 center=src.sample(linearClamp,s.uv);
+    if (!aa) return center;
+    float2 stepUV=1.f/float2(src.get_width(),src.get_height());
+    float nw=luma(src.sample(linearClamp,s.uv-stepUV).rgb);
+    float ne=luma(src.sample(linearClamp,s.uv+float2(stepUV.x,-stepUV.y)).rgb);
+    float sw=luma(src.sample(linearClamp,s.uv+float2(-stepUV.x,stepUV.y)).rgb);
+    float se=luma(src.sample(linearClamp,s.uv+stepUV).rgb);
+    float mid=luma(center.rgb);
+    float lo=min(mid,min(min(nw,ne),min(sw,se))), hi=max(mid,max(max(nw,ne),max(sw,se)));
+    if (hi-lo<max(.0312f,hi*.125f)) return center;
+    float2 dir=float2(sw+se-nw-ne,nw+sw-ne-se);
+    float reduce=max((nw+ne+sw+se)*.03125f,.0078125f);
+    dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),-8.f,8.f)*stepUV;
+    float3 a=.5f*(src.sample(linearClamp,s.uv-dir/6.f).rgb+src.sample(linearClamp,s.uv+dir/6.f).rgb);
+    float3 b=.5f*a+.25f*(src.sample(linearClamp,s.uv-dir*.5f).rgb+src.sample(linearClamp,s.uv+dir*.5f).rgb);
+    return float4(luma(b)<lo || luma(b)>hi ? a : b,center.a);
+}
+
+// Reconstruct disc sprites in premultiplied space so transparent borders stay clean.
+kernel void enlarge(texture2d<float, access::read> src [[texture(0)]],
+                    texture2d<float, access::write> dest [[texture(1)]], uint2 pos [[thread_position_in_grid]]) {
+    if (pos.x>=dest.get_width() || pos.y>=dest.get_height()) return;
+    float2 p=(float2(pos)+.5f)*.5f-.5f;
+    int2 origin=int2(floor(p)), hi=int2(src.get_width(),src.get_height())-1;
+    float2 t=fract(p), t2=t*t, t3=t2*t;
+    float2 weights[4]={t2-.5f*(t+t3),1.f-2.5f*t2+1.5f*t3,.5f*t+2.f*t2-1.5f*t3,.5f*(t3-t2)};
+    float4 sum=0;
+    for (int y=0;y<4;++y) for (int x=0;x<4;++x) {
+        float4 texel=src.read(uint2(clamp(origin+int2(x,y)-1,int2(0),hi)));
+        sum += float4(texel.rgb*texel.a,texel.a) * weights[x].x * weights[y].y;
+    }
+    dest.write(float4(sum.rgb/max(.001f,sum.a),sum.a),pos);
 }
 )msl"
