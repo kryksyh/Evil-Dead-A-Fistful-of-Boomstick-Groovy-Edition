@@ -6,7 +6,7 @@ Groovy Edition is an unofficial, AI-assisted Windows x64 recompilation of the or
 
 This experimental port targets Apple Silicon. It uses the bundled Xbox runtime, its software NV2A renderer and SDL2. SDL presents the 640×480 framebuffer in a resizable window at twice that size by default. The app loads the original disc assets from the checkout. Keep the app in its build directory.
 
-**Build status.** The German Xbox executable translates and links into a native arm64 app with LLVM. The app opens its Metal window, then exits during the DVD check before the menu. The translator also reports two fallback call stubs and 12 unimplemented instruction sites. The U.S. translation and Linux build have not been verified on this branch.
+**Build status.** The Russian localization reaches the main menu on Apple Silicon. SDL displays Russian text and the menu highlights Новая игра (New Game). Gameplay remains unverified. The German revision builds but exits during the DVD check. Both translations report two fallback call stubs and 12 unimplemented instruction sites. The U.S. translation and Linux build remain unverified on this branch.
 
 ### Prepare a Mac
 
@@ -19,12 +19,13 @@ python3.13 -m venv .venv
 
 ### Import and build
 
-Use your own original Xbox disc with title ID `5451000B`. Native setup recognizes these exact SHA-256 digests of `Default.xbe`.
+Use your own Xbox game files with title ID `5451000B`. Native setup recognizes these exact SHA-256 digests of `Default.xbe`.
 
 | Xbox release | Required files | Executable SHA-256 |
 | --- | ---: | --- |
 | [U.S.](recomp/disc.json) | 891 | `b55bfe4b13db7d90264b92761248e461e2496ea0cf5c2b7f7bc717295365f889` |
 | [Germany](recomp/germany.json) | 889 | `f3aad3506b2a7ed0866aab62b8ffa1bafb353cd8354e5d6c40441923663110da` |
+| [USA/Europe, Russian localization](recomp/russian.json) | 891 | `e4ee3af7522728f1cdcce95a25d8fadf8b9c294c3d2363144705142689105e7d` |
 
 The first command reads only the executable from an ISO, XISO, extracted directory or `Default.xbe`. The build needs the complete disc. Other PAL releases and localized copies may have different executables. Use a separate checkout for each revision.
 
@@ -37,6 +38,8 @@ open build-native/Boomstick.app
 Setup verifies every required file while staging a private copy under `game/`. The German disc shares 888 files with the U.S. disc and omits the two making-of videos. Setup generates the translated sources in `src/recomp/gen/` and builds the app. Both directories are ignored by Git. Rerun setup without a disc argument to reuse the installed files. After source-only changes, rebuild with `cmake --build build-native --parallel 4`. For console logs, launch `build-native/Boomstick.app/Contents/MacOS/Boomstick` from Terminal. The executable accepts an optional path to a prepared checkout of the same Xbox revision.
 
 **Known German startup failure.** The Xbox executable requests a physical disc descriptor via `READ DVD STRUCTURE`. The extracted game directory contains only files. The runtime reports `STATUS_NOT_SUPPORTED` for this request and records it in `xbox_kernel.log` in the checkout root. The German ISO used for this build passed file verification but did not supply the requested descriptor. Reimporting those same files will not resolve the startup failure.
+
+The Russian localization uses the U.S. function addresses and patch locations. Its [manifest](recomp/russian.json) supplies separate hashes for `Default.xbe`, `gfx/FONTS.xmf`, `Text/EngText.cze` and five translated source files. All other inputs and generated sources must match the U.S. manifest. This applies only to the listed revision.
 
 For the German build, [the revision adapter](tools/release/germany.py) adjusts function metadata, patch locations and references in the handwritten edits. It leaves the disc executable unchanged. [The host bindings](src/title_revision.h) relocate static addresses in the C and C++ hooks. The build checks both original and patched translations against revision-specific hashes. Use `--record` only with the U.S. sources.
 

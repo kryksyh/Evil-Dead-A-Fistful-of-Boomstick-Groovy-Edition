@@ -1,0 +1,29 @@
+{
+  "disc": {
+    "Default.xbe": "e4ee3af7522728f1cdcce95a25d8fadf8b9c294c3d2363144705142689105e7d",
+    "gfx/FONTS.xmf": "250be806562be32916d0795db34b09011d8605d22d2d2f4836c70f490fe5346c",
+    "Text/EngText.cze": "fca5b9a0c2402cdada3fe085e4dc0674feb7505a95fb087bc32837e0f3a476a6"
+  },
+  "translated": {
+    "recomp_0001.c": {
+      "base": "1dd392561583baf11d9eb6f36dee66378f70cd71506c0db7a6b07a6f889de7b6",
+      "result": "dbf8dd21456ea614e8544fded543cfae6d317dbca61929f2ba07412bc4ac2f27"
+    },
+    "recomp_0002.c": {
+      "base": "8e661f32d8fffe9a88a4c24ce9d91eeee14a4c84c525888634ca5843d3913802",
+      "result": "80790d0496571be1b5d840fb98454e24153c09da44ba727adc958832006db15f"
+    },
+    "recomp_0004.c": {
+      "base": "c5bf6621d389edad363de50e13e70e99fe5cc8f692d04b4fdc2b52298574a23d",
+      "result": "4267ed529c75fd0abb40612313be22f4c51f82c6a8edc04b8cb7fc17a9e567f8"
+    },
+    "recomp_0005.c": {
+      "base": "59c7619a732a8e6daec7e3a20805eeba705dc12493682fcd24751ef96279a0b5",
+      "result": "159367dcee6d271adf306f0a0e18e37d2cc9e5c4bc0288c7366b10f9a5e4984d"
+    },
+    "recomp_0011.c": {
+      "base": "7410d05a1c61417563e1b698d724b513c3dc7cec7a7d5b20dfaf2dad7145c5a7",
+      "result": "7410d05a1c61417563e1b698d724b513c3dc7cec7a7d5b20dfaf2dad7145c5a7"
+    }
+  }
+}

@@ -10,9 +10,9 @@ import sys
 import tempfile
 
 if __package__:
-    from . import germany
+    from . import germany, revisions
 else:
-    import germany
+    import germany, revisions
 
 ROOT = Path(__file__).resolve().parents[2]
 META = ROOT / "recomp"
@@ -79,12 +79,6 @@ def apply_edits(data, path, german=False):
     return b"".join(result + lines[cursor:])
 
 
-def translation_manifest(german):
-    if german:
-        return germany.REVISION["translated"]
-    return json.loads((META / "translated.json").read_bytes())
-
-
 def verify(files, manifest, field):
     if files.keys() != manifest.keys():
         raise ValueError(f"Unexpected generated file set: {files.keys() ^ manifest.keys()}")
@@ -103,24 +97,26 @@ def main():
     xbe = ROOT / "game/Default.xbe"
     if args.check:
         files = sources(GEN)
-        header = digest(files.get("recomp_funcs.h", b""))
-        german = header == germany.REVISION["translated"]["recomp_funcs.h"]["result"]
-        manifest = translation_manifest(german)
-        verify(files, manifest, "result")
-        return
-    actual = digest(xbe.read_bytes())
-    german = actual == germany.REVISION["xbe"]
-    if german and (os.name != "posix" or args.record):
-        raise ValueError("German translation requires the SDL host and uses the shared U.S. title edits.")
-    if not german and actual != (META / "xbe.sha256").read_text().strip():
-        raise ValueError("Unsupported Default.xbe. See BUILDING.md for the supported discs.")
+        # Chunk 11 has a different hash in each edition and carries no
+        # handwritten patches. Check the complete set even without a disc.
+        marker = digest(files.get("recomp_0011.c", b""))
+        for edition in revisions.EXECUTABLES:
+            manifest = revisions.translations(edition)
+            if marker == manifest["recomp_0011.c"]["result"]:
+                verify(files, manifest, "result")
+                return
+        raise ValueError("Missing or unrecognized recomp_0011.c. Check the generated sources.")
+    edition = revisions.identify(digest(xbe.read_bytes()))
+    german = edition == revisions.DE
+    if args.record and edition != revisions.US:
+        raise ValueError("Record shared title edits only from the U.S. translation.")
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp)
         translate(args.runtime.resolve(), target, xbe, german)
         raw = sources(target)
     if args.record:
         record(raw, sources(GEN))
-    manifest = translation_manifest(german)
+    manifest = revisions.translations(edition)
     verify(raw, manifest, "base")
     for name, entry in manifest.items():
         if entry["base"] != entry["result"]:

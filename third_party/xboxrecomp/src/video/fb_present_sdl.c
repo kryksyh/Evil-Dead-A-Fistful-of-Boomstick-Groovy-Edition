@@ -22,8 +22,9 @@
  * slot of three and publishes it with an index swap under a mutex held for a
  * few instructions, so the executor never waits for the window and the
  * window never reads guest memory the rasteriser may be writing. The surface
- * format is the GDI window's: 640x480, bpp from pitch / 640, 2 = R5G6B5,
- * 4 = X8R8G8B8. Before the first flip the window reads the AvSetDisplayMode
+ * format is the GDI window's: 640x480 R5G6B5 or X8R8G8B8. An Xbox AA
+ * surface may keep a double-width pitch with antialiasing disabled.
+ * Before the first flip the window reads the AvSetDisplayMode
  * surface directly, as the GDI window does, for a title that never flips.
  *
  * Closing the window ends the process: the window owns the main thread, and
@@ -95,9 +96,21 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
         s_fb_pitch = pitch;
 }
 
-/* ponytail: the SDL window shows the surface unscaled; 2x2 anti-aliased
- * surfaces (#162) come through at twice the height until it honours this. */
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
+/* These values are set and used on the executor thread. */
+static uint32_t s_aa_y = 1;
+static int s_disable_aa;
+static float s_scale = 1.0f;
+
+void xbox_FramebufferWindowSetAA(uint32_t sy)
+{
+    const char *disable = getenv("RECOMP_DISABLE_AA");
+    const char *scale = getenv("RECOMP_RENDER_SCALE");
+    s_disable_aa = disable && *disable && strcmp(disable, "0") != 0;
+    s_aa_y = sy == 2 ? 2 : 1;
+    s_scale = scale && *scale ? (float)atof(scale) : 1.0f;
+    if (!(s_scale >= 0.25f && s_scale <= 1.0f))
+        s_scale = 1.0f;
+}
 
 /* The window is opened by xbox_HostWindowMain, on the main thread. */
 void xbox_FramebufferWindowStart(void) {}
@@ -132,9 +145,17 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
 {
     struct fb_slot *s = &s_slot[s_back];
     const uint8_t *src;
-    uint32_t bpp = pitch / FB_W, y;
+    uint32_t bpp = pitch == FB_W * 8 ? 4 : pitch / FB_W, y;
+    float sx = s_scale * (pitch == FB_W * 8 && !s_disable_aa ? 2 : 1);
+    float sy = s_scale * s_aa_y;
     size_t need;
 
+    static uint32_t last_pitch;
+    if (last_pitch != pitch) {
+        fprintf(stderr, "  [FBWIN] surface 0x%08X pitch=%u bpp=%u sample=%.2fx%.2f\n",
+                fb_va, pitch, bpp, sx, sy);
+        last_pitch = pitch;
+    }
     if (bpp != 2 && bpp != 4)
         return;
     need = (size_t)FB_W * FB_H * bpp;
@@ -146,9 +167,15 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
         s->cap = need;
     }
     src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
-    for (y = 0; y < FB_H; y++)
-        memcpy(s->px + (size_t)y * FB_W * bpp, src + (size_t)y * pitch,
-               (size_t)FB_W * bpp);
+    for (y = 0; y < FB_H; y++) {
+        uint8_t *dst = s->px + (size_t)y * FB_W * bpp;
+        const uint8_t *row = src + (size_t)(y * sy) * pitch;
+        if (sx == 1.0f)
+            memcpy(dst, row, (size_t)FB_W * bpp);
+        else
+            for (uint32_t x = 0; x < FB_W; x++)
+                memcpy(dst + x * bpp, row + (uint32_t)(x * sx) * bpp, bpp);
+    }
     publish(bpp);
 }
 

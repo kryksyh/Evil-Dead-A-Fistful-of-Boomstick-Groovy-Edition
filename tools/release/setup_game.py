@@ -124,24 +124,24 @@ def xbe_digest(source):
     return actual
 
 
-def native_manifest(actual):
+def disc_revision(actual):
+    # The portable Windows launcher packages only the U.S. manifest.
     if actual == MANIFEST["Default.xbe"]:
-        return MANIFEST
-    if os.name == "posix":
-        if __package__:
-            from . import germany
-        else:
-            import germany
-        if actual == germany.REVISION["xbe"]:
-            return germany.disc_manifest(MANIFEST)
-    raise ValueError("Unsupported Xbox executable for this host. See BUILDING.md for supported releases.")
+        return "U.S.", MANIFEST
+    if os.name != "posix":
+        raise ValueError("Unsupported Xbox executable for this host. See BUILDING.md for supported releases.")
+    if __package__:
+        from . import revisions
+    else:
+        import revisions
+    edition = revisions.identify(actual)
+    return edition, revisions.disc(edition, MANIFEST)
 
 
 def identify_xbe(source):
     actual = xbe_digest(source)
     print(f"Default.xbe SHA-256: {actual}")
-    manifest = native_manifest(actual)
-    edition = "U.S." if actual == MANIFEST["Default.xbe"] else "Germany"
+    edition, manifest = disc_revision(actual)
     print(f"Matched {edition} Xbox release. Full setup checks {len(manifest)} files.")
 
 
@@ -153,13 +153,14 @@ def install_native(source):
     if GAME.exists():
         if source and source.resolve() != GAME.resolve():
             raise ValueError("game/ already exists. Omit the path to reuse it, or use a clean checkout.")
-        verify_disc(GAME, native_manifest(xbe_digest(GAME)))
+        _, manifest = disc_revision(xbe_digest(GAME))
+        verify_disc(GAME, manifest)
         return
     if not source:
         raise ValueError("Supply a supported Xbox ISO, XISO or extracted disc folder.")
     sys.path.insert(0, str(ROOT / "launcher"))
     from disc import DiscError, import_game
-    manifest = native_manifest(xbe_digest(source))
+    _, manifest = disc_revision(xbe_digest(source))
     print(f"Importing and verifying {len(manifest)} disc files ...", flush=True)
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         stage = Path(tmp) / "game"
@@ -209,7 +210,8 @@ def main():
         return
     if args.verify_disc:
         folder = extracted_folder(args.disc or GAME)
-        verify_disc(folder, native_manifest(xbe_digest(folder)))
+        _, manifest = disc_revision(xbe_digest(folder))
+        verify_disc(folder, manifest)
         print("Disc verification passed.")
         return
     if os.name == "posix":
